@@ -25,8 +25,12 @@ class Rng {
   // Mixes in a fresh batch of hardware noise.
   void stir();
 
-  // Feeds one byte of user input with its arrival time.
+  // Adds a typed byte and its arrival time. Hashing takes about 2 ms on the
+  // device, so samples are collected and mixed in batches; otherwise pasting a
+  // backup would take over a minute.
   void typed(uint8_t byte, uint32_t micros);
+  // Mixes and clears collected samples. Call it when a line ends, and on lock.
+  void flushTyped();
   // Scores a finished line and adds the credit. Returns the bits credited.
   uint32_t creditLine(const char* s, size_t n);
   uint32_t creditedBits() const { return credit_; }
@@ -43,6 +47,9 @@ class Rng {
  private:
   Platform& hw_;
   uint8_t pool_[32] = {};
+  static constexpr size_t kSampleSize = 5;
+  uint8_t samples_[24 * kSampleSize] = {};  // with the 5-byte prefix, one hash block
+  size_t samplesUsed_ = 0;
   uint32_t credit_ = 0;
   uint32_t seenLines_[16] = {};
   size_t seenCount_ = 0;

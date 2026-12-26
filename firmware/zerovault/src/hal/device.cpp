@@ -4,6 +4,7 @@
 #include <pico/bootrom.h>
 #include <pico/time.h>
 #include <string.h>
+#include <tusb.h>
 
 #include "../commands/app.h"
 #include "../led/led.h"
@@ -11,6 +12,7 @@
 #include "../storage/session.h"
 #include "flash_region.h"
 #include "noise.h"
+#include "usb_scrub.h"
 #include "ws2812.h"
 
 namespace zv {
@@ -18,6 +20,7 @@ namespace {
 
 constexpr int32_t kLedPeriodMs = 10;
 constexpr uint32_t kConnectSettleMs = 150;  // some apps toggle DTR while opening
+constexpr uint32_t kStalledMs = 1000;
 constexpr uint8_t kTagBoardId = 4;
 
 LedEngine gLed;
@@ -79,6 +82,7 @@ Session gSession(gStore, gRng, gPlatform);
 App gApp(gStore, gPrefs, gSession, gRng, gLed, gPlatform);
 
 bool gConnected = false;
+void* gRomBootloader = nullptr;  // looked up early, while calls are still possible
 uint32_t gUpSince = 0;
 
 void serviceLink() {
@@ -99,13 +103,50 @@ void serviceLink() {
   }
 }
 
+// Once locked, output the host isn't collecting must not linger: it may end
+// with a revealed password.
+void serviceUsbBuffers() {
+  static int lastRoom = 0;
+  static uint32_t movedAt = 0;
+  const int room = Serial.availableForWrite();
+  if (gSession.unlocked() || room != lastRoom || room >= CFG_TUD_CDC_TX_BUFSIZE) {
+    lastRoom = room;
+    movedAt = millis();
+  } else if (millis() - movedAt >= kStalledMs) {
+    movedAt = millis();
+    usbDropOutput();
+  }
+  usbScrub();
+}
+
+// Reached when a computer asks for the bootloader over USB. The bootloader lets
+// that computer read RAM, and RAM survives the restart. So clear all of it, not
+// only the parts known to hold secrets, then go straight to the ROM. From the
+// first store on this uses registers only, because the stack is wiped too.
+[[noreturn]] void wipeRamAndEnterBootloader(uint32_t ledPins, uint32_t disabledInterfaces) {
+  noInterrupts();
+  register uint32_t pins asm("r0") = ledPins;
+  register uint32_t disabled asm("r1") = disabledInterfaces;
+  register uint32_t at asm("r2") = SRAM_BASE;
+  register uint32_t end asm("r3") = SRAM_END;
+  register uint32_t zero asm("r4") = 0;
+  register void* rom asm("r5") = gRomBootloader;
+  asm volatile(
+      "1: stmia %[at]!, {%[zero]}\n"
+      "   cmp %[at], %[end]\n"
+      "   bne 1b\n"
+      "   mov sp, %[end]\n"
+      "   bx %[rom]\n"
+      : [at] "+l"(at)
+      : [end] "l"(end), [zero] "l"(zero), [rom] "l"(rom), "l"(pins), "l"(disabled)
+      : "cc", "memory");
+  __builtin_unreachable();
+}
+
 }  // namespace
 
-// Reached when a computer asks for the bootloader over USB. The bootloader
-// lets that computer read RAM, and RAM survives the reboot.
-void wipeBeforeBootloader() { gApp.wipeSecrets(); }
-
 void deviceSetup() {
+  gRomBootloader = rom_func_lookup(ROM_FUNC_RESET_USB_BOOT);
   ws2812Begin(PIN_NEOPIXEL);
   noiseBegin();
   const char* id = rp2040.getChipID();
@@ -131,6 +172,7 @@ void deviceLoop() {
     gApp.step(gOutput);
   }
   gApp.step(gOutput);
+  serviceUsbBuffers();
   gLedGrb = gApp.ledGrb();
 
   static uint32_t lastTick = 0;
@@ -142,18 +184,14 @@ void deviceLoop() {
 
 }  // namespace zv
 
-// The linker sends every call to these ROM entry points here first; see the
-// --wrap options in the Makefile. There are two routes: opening the port at
-// 1200 baud, and picotool's reset request.
+// The linker sends every call to these two functions here instead; see --wrap in
+// the Makefile. There are two routes: opening the port at 1200 baud, and
+// picotool's reset request.
 extern "C" {
-[[noreturn]] void __real_rom_reset_usb_boot(uint32_t pins, uint32_t disable);
-[[noreturn]] void __wrap_rom_reset_usb_boot(uint32_t pins, uint32_t disable) {
-  zv::wipeBeforeBootloader();
-  __real_rom_reset_usb_boot(pins, disable);
+[[noreturn]] void __wrap_rom_reset_usb_boot(uint32_t pins, uint32_t disabled) {
+  zv::wipeRamAndEnterBootloader(pins, disabled);
 }
-[[noreturn]] void __real_rom_reset_usb_boot_extra(int pin, uint32_t disable, bool activeLow);
-[[noreturn]] void __wrap_rom_reset_usb_boot_extra(int pin, uint32_t disable, bool activeLow) {
-  zv::wipeBeforeBootloader();
-  __real_rom_reset_usb_boot_extra(pin, disable, activeLow);
+[[noreturn]] void __wrap_rom_reset_usb_boot_extra(int pin, uint32_t disabled, bool) {
+  zv::wipeRamAndEnterBootloader(pin < 0 ? 0 : 1u << pin, disabled);
 }
 }

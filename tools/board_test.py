@@ -65,6 +65,11 @@ class Board:
                 break
             if until is not None and re.search(until, text):
                 break
+        else:
+            if until is not None:
+                self.check(f"reply matching {until!r}", False, f"got {text[-200:]!r}")
+        if b"\0" in data:
+            self.check("no stray bytes in the output", False)
         return ANSI.sub("", data.decode("utf-8", "replace"))
 
     def write(self, data: bytes) -> None:
@@ -79,7 +84,7 @@ class Board:
         return self.read(until, timeout=timeout)
 
     def check(self, name: str, ok: bool, detail: str = "") -> None:
-        print(("ok    " if ok else "FAIL  ") + name + (f"  ({detail})" if detail else ""))
+        print(("ok    " if ok else "FAIL  ") + name + (f"  ({detail})" if detail else ""), flush=True)
         self.failures += not ok
 
     def entropy(self) -> None:
@@ -112,6 +117,7 @@ def main() -> None:
         b.line("wipe", r"go ahead: $")
         out, t = timed(b, "ERASE", r"'restore': $")
         b.check("wipe", "Everything erased" in out, f"{t:.1f} s")
+        b.check("CR+LF is one Enter", "Create your" not in b.read(None, timeout=0.5))
 
     # First run
     b.line("", r"Random keys: $")
@@ -155,6 +161,8 @@ def main() -> None:
     m = re.search(r"-----BEGIN.*?-----END[^\n]*\n", out, re.S)
     b.check("backup", m is not None, f"{t:.1f} s")
     backup = m.group(0) if m else ""
+    same = all(backup in b.line("backup", r"later\.\s+vault> $") for _ in range(100))
+    b.check("100 more backups are identical", same)
 
     # Lock on disconnect
     b.close()
@@ -174,18 +182,19 @@ def main() -> None:
     out, t = timed(b, PASS2, VAULT)
     b.check("change passphrase", "Passphrase changed" in out, f"{t:.1f} s")
     b.line("lock", r"Passphrase: $")
-    b.check("old passphrase refused", "Wrong" in b.line(PASS1, r"(Passphrase|vault>): $"))
+    b.check("old passphrase refused", "Wrong" in b.line(PASS1, r"Passphrase: $"))
     time.sleep(1.2)
     b.check("new passphrase works", "12 entries" in b.line(PASS2, VAULT))
 
     # Restore the older backup
-    b.line("restore", r"(Random keys: |to stop\.\s+)$")
-    if "stop" not in b.read(None, timeout=0.6):
+    if "Random keys" in b.line("restore", r"(Random keys: |to stop\.\s+)$"):
         b.entropy()
         b.read(None, timeout=1)
+    start = time.time()
     b.write(backup.encode())
     out = b.read(r"\(hidden\): $")
-    b.check("paste backup", "received and complete" in out)
+    t = time.time() - start
+    b.check("paste backup", "received and complete" in out and t < 2, f"{len(backup)} bytes in {t:.1f} s")
     b.line(PASS1, r"go ahead: $")
     out, t = timed(b, "RESTORE", VAULT)
     b.check("restore", "Restored 12 entries" in out, f"{t:.1f} s")

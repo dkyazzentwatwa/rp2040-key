@@ -37,9 +37,9 @@ vault alone.
 | Argon2 work area, reused for staging | 131,072 |
 | Ciphertext or decoded backup | 25,728 |
 | Entries (100) | about 24,900 |
-| Everything else that is static, core and USB included | about 14,600 |
-| **Static total** | **196,348 of 262,144** |
-| Left for the heap | 65,796 |
+| Everything else that is static, core and USB included | about 15,000 |
+| **Static total** | **196,652 of 262,144** |
+| Left for the heap | 65,492 |
 
 Secrets never go on the heap. The stack has its own 8 KiB. The deepest path,
 Argon2 inside an unlock, needs about 3.5 KiB by the compiler's own figures, plus
@@ -102,7 +102,8 @@ at 20 a day.
 ## Randomness
 
 A 32-byte pool is updated with keyed BLAKE2b. Inputs: ring-oscillator bits mixed
-with ADC readings, every typed byte with its microsecond arrival time, the seed from
+with ADC readings, every typed byte with its microsecond arrival time (hashed in
+batches of up to 24, and at every line end), the seed from
 the vault, and the board id (to make boards differ; not counted as entropy). Output
 is ChaCha20 with fast key erasure, and fresh hardware noise goes in before every
 request.
@@ -124,8 +125,33 @@ and nothing for a line already seen. Hardware noise is mixed in but never credit
 
 The RP2040 bootloader can read RAM over USB, and RAM survives entering it. The core
 enters it when a host opens the port at 1200 baud, and has code for picotool's reset
-request. The linker's `--wrap` option routes both calls through a function that wipes
-every secret first. Holding BOOT and tapping RESET can't be intercepted.
+request. The linker's `--wrap` option routes both calls through a routine that zeroes
+all RAM, using registers only, and jumps to the ROM. Holding BOOT and tapping RESET
+can't be intercepted, so locking has to leave nothing behind by itself.
+
+The USB library keeps the last few hundred bytes sent and received in private
+buffers. `hal/usb_scrub.cpp` learns their addresses, also through `--wrap`, and zeroes
+whatever has been sent or read on every pass of the main loop. It must not touch a
+packet that is still being sent: the library delays some to avoid RP2040 erratum E15,
+and clearing those corrupts the output.
+
+## Measured on a real board
+
+RP2040-Zero, revision B2, 200 MHz, over USB to a Mac.
+
+| | |
+|---|---|
+| Argon2id, 128 KiB | 29 passes chosen |
+| Unlock, including the seed save | 1.2 s with 12 entries, 1.7 s with 100 full ones |
+| Wrong passphrase | 1.0 s |
+| Backup of 100 full entries | 32,636 bytes; prints in 0.1 s, pastes in 4.2 s |
+| Restore of 100 full entries, after confirming | 2.2 s |
+| 1,000 backups in a row | all identical |
+
+RAM was read out through the bootloader after revealing a password, once while
+unlocked with a USB bootloader request, and once after `lock` using a build without the
+full wipe, which stands in for BOOT and RESET. Neither held the passphrase, the key, any
+entry, or typed bytes. Neither flash slot opened with the previous passphrase.
 
 ## Differences from the original spec
 

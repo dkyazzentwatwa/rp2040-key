@@ -33,6 +33,7 @@ void Rng::mix(uint8_t tag, const void* data, size_t n) {
 }
 
 void Rng::stir() {
+  flushTyped();
   uint8_t noise[64];
   hw_.hardwareNoise(noise, sizeof noise);
   mix(kTagNoise, noise, sizeof noise);
@@ -40,10 +41,18 @@ void Rng::stir() {
 }
 
 void Rng::typed(uint8_t byte, uint32_t micros) {
-  uint8_t sample[5] = {byte, static_cast<uint8_t>(micros), static_cast<uint8_t>(micros >> 8),
-                       static_cast<uint8_t>(micros >> 16), static_cast<uint8_t>(micros >> 24)};
-  mix(kTagTyped, sample, sizeof sample);
-  wipe(sample, sizeof sample);
+  uint8_t* p = samples_ + samplesUsed_;
+  p[0] = byte;
+  for (int i = 0; i < 4; i++) p[1 + i] = static_cast<uint8_t>(micros >> (8 * i));
+  samplesUsed_ += kSampleSize;
+  if (samplesUsed_ == sizeof samples_) flushTyped();
+}
+
+void Rng::flushTyped() {
+  if (samplesUsed_ == 0) return;
+  mix(kTagTyped, samples_, samplesUsed_);
+  wipe(samples_, sizeof samples_);
+  samplesUsed_ = 0;
 }
 
 uint32_t estimateLineBits(const char* s, size_t n) {
@@ -115,6 +124,8 @@ uint32_t Rng::uniform(uint32_t n) {
 
 void Rng::wipeState() {
   wipe(pool_, sizeof pool_);
+  wipe(samples_, sizeof samples_);
+  samplesUsed_ = 0;
   wipe(seenLines_, sizeof seenLines_);
   credit_ = 0;
   seenCount_ = 0;

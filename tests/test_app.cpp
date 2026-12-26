@@ -848,3 +848,22 @@ TEST(fuzz_sessions) {
     CHECK(rig.hw.busyDepth == 0);
   }
 }
+
+// CR+LF is one Enter, even when the CR runs something that clears the input.
+TEST(crlf_never_submits_twice) {
+  const auto screen = [](const std::string& end, const std::vector<std::string>& cmds) {
+    FakeFlash f;
+    f.mem = rigImage();
+    Rig r(f);
+    std::string s;
+    for (const auto& c : cmds) s += r.send(c + end);
+    return s;
+  };
+  for (const auto& cmds : std::vector<std::vector<std::string>>{
+           {kRigPass, "lock"}, {"wipe", "ERASE"}, {"demo", "lock"}, {"wrong one here"}, {kRigPass, "reveal 1", ""},
+           {kRigPass, "passwd", kRigPass, kRigNew, kRigNew}, {kRigPass, "add", "cancel"}, {"about"}, {""}}) {
+    const std::string cr = screen("\r", cmds);
+    CHECK(screen("\r\n", cmds) == cr);
+    CHECK(screen("\n", cmds) == cr);
+  }
+}

@@ -3,7 +3,7 @@
 Use a throwaway passphrase and fake entries until all of this passes.
 
 `python3 -I tools/board_test.py PORT` covers the parts marked **auto**. It wipes the
-board at the end.
+board at the end. It passed on a Mac on 2026-12-25.
 
 ## Board and LED
 - [ ] After flashing, the LED is dim blue
@@ -30,11 +30,13 @@ board at the end.
 - [ ] Arduino Serial Monitor: commands work, no double prompts
 
 ## Safety
-- [ ] **auto** Create, add, list, find, reveal, backup, restore, change passphrase
-- [ ] **auto** Locks on disconnect and when idle
+- [x] **auto** Create, add, list, find, reveal, backup, restore, change passphrase
+- [x] **auto** Locks on disconnect and when idle
 - [ ] Pull the plug during the amber blink, several times. The vault always unlocks,
       with either the old or the new contents
 - [ ] Pull the plug during `passwd`. Either the old or the new passphrase works
-- [ ] Flash the same `.uf2` again. The vault still unlocks
+- [x] Flash the same `.uf2` again. The vault still unlocks
+- [x] 100 entries at maximum length: save, back up, restore, unlock
+- [x] No secrets in RAM after locking, or after a USB bootloader request
 - [ ] `demo` shows `[DEMO]`, and the real vault is unchanged afterwards
 - [ ] Restore your backup onto a second board

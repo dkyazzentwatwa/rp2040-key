@@ -36,10 +36,11 @@ $(BUILD)/native/monocypher.o: $(SRC)/third_party/monocypher/monocypher.c
 	$(CC) -std=c99 -O2 -g $(SANITIZE) -Wall -Wextra -c -o $@ $<
 
 # Options are spelled out because the board's defaults have no filesystem region.
-# --wrap: see the end of src/hal/device.cpp.
+# --wrap: see src/hal/usb_scrub.cpp and the end of src/hal/device.cpp.
 OPT      ?= Optimize2
 FQBN     := rp2040:rp2040:waveshare_rp2040_zero:flash=2097152_131072,freq=200,opt=$(OPT),usbstack=picosdk
-WRAPS    := -Wl,--wrap=rom_reset_usb_boot -Wl,--wrap=rom_reset_usb_boot_extra
+WRAPS    := -Wl,--wrap=rom_reset_usb_boot -Wl,--wrap=rom_reset_usb_boot_extra \
+            -Wl,--wrap=tu_fifo_config -Wl,--wrap=usbd_edpt_xfer
 FW       := $(BUILD)/firmware
 
 firmware:

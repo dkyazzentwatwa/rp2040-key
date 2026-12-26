@@ -61,7 +61,8 @@ Turn off your keyboard's personalised suggestions, or use its incognito mode,
 while typing secrets.
 
 On a computer, PuTTY, `screen /dev/cu.usbmodem* 115200` and the Arduino Serial
-Monitor (line ending "Both NL & CR") work too.
+Monitor (line ending "Both NL & CR") work too. A Mac may ask whether to allow the
+accessory; until you do, the board has no serial port.
 
 ## First run
 
@@ -195,7 +196,8 @@ storage. Anyone holding it can:
 - grab it while it is **unlocked**. RESET and BOOT together start a bootloader
   that can read what is left in memory, including the key. ZeroVault clears its
   memory when that is requested over USB, but it can't detect the buttons. Lock
-  it, or unplug it, before you put it down.
+  it, or unplug it, before you put it down. Locking clears the key, the entries
+  and the USB buffers.
 
 **A compromised phone, computer or keyboard.** It sees everything you type and
 everything shown, including the master passphrase.
@@ -218,7 +220,7 @@ own vault, and the board can't tell.
 ## How it works
 
 - The passphrase goes through Argon2id (128 KiB, with as many passes as fit in
-  about 1.5 seconds, measured on your board) to make a 256-bit key.
+  about a second and a half, measured on your board) to make a 256-bit key.
 - The whole vault, labels included, is encrypted with XChaCha20-Poly1305 and
   padded to 1 KiB steps. Every save uses a new nonce.
 - Two copies are kept. A save writes the older one, checks it, and only then uses

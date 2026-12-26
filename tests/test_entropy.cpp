@@ -145,3 +145,36 @@ TEST(wordlist_and_phrases) {
     CHECK(found == n);
   }
 }
+
+// Typed bytes are mixed in batches. Every one must count, and none may linger.
+TEST(typed_samples_are_mixed_and_cleared) {
+  const auto output = [](const std::string& keys, uint32_t t) {
+    FakePlatform hw;
+    zv::Rng r(hw);
+    for (char c : keys) r.typed(static_cast<uint8_t>(c), t);
+    uint8_t out[16];
+    r.bytes(out, sizeof out);
+    return std::string(reinterpret_cast<char*>(out), sizeof out);
+  };
+  for (size_t n : {1u, 23u, 24u, 25u, 60u}) {
+    const std::string keys(n, 'a');
+    CHECK(output(keys, 5) == output(keys, 5));  // the fake hardware repeats itself
+    for (size_t i = 0; i < n; i++) {
+      std::string other = keys;
+      other[i] = 'b';
+      CHECK(output(other, 5) != output(keys, 5));
+    }
+    CHECK(output(keys, 6) != output(keys, 5));
+    CHECK(output(keys + "a", 5) != output(keys, 5));
+  }
+  FakePlatform hw;
+  zv::Rng r(hw);
+  const std::string sample = "Q\x01\x02\x03\x04";
+  const auto holds = [&] {
+    return std::string(reinterpret_cast<const char*>(&r), sizeof r).find(sample) != std::string::npos;
+  };
+  for (int i = 0; i < 10; i++) r.typed('Q', 0x04030201);
+  CHECK(holds());
+  r.flushTyped();
+  CHECK(!holds());
+}

@@ -125,10 +125,11 @@ void App::wipeSecrets() {
 }
 
 void App::dropSecrets() {
+  rng_.flushTyped();
   session_.lock();
   demo_ = false;
   clearScratch();
-  input_.reset();
+  input_.clear();  // not reset(): the LF of a CRLF may still be on its way
   term_.clear();
   job_ = Job::None;
   mapCount_ = 0;
@@ -281,7 +282,10 @@ void App::feed(uint8_t b) {
   rng_.typed(b, hw_.micros());
   switch (input_.feed(b, term_, echoMode())) {
     case LineEvent::None: return;
-    case LineEvent::Line: handleLine(); break;
+    case LineEvent::Line:
+      rng_.flushTyped();
+      handleLine();
+      break;
     case LineEvent::Interrupt:
       input_.clear();
       term_.nl();
