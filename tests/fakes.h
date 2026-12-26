@@ -71,7 +71,7 @@ class FakePlatform : public zv::Platform {
   void hardwareNoise(uint8_t* out, size_t n) override {
     for (size_t i = 0; i < n; i++) out[i] = static_cast<uint8_t>(rnd());
   }
-  void busyBegin() override { busyDepth++, busyCount++; }
+  void busyBegin(zv::Busy) override { busyDepth++, busyCount++; }
   void busyEnd() override { busyDepth--; }
   uint32_t freeRam() override { return 50000; }
 };

@@ -31,6 +31,9 @@ class Output {
   virtual void write(const uint8_t* data, size_t n) = 0;
 };
 
+// Why the main loop is about to block. Shown on the LED.
+enum class Busy : uint8_t { Deriving, Saving };
+
 class Platform {
  public:
   virtual ~Platform() = default;
@@ -40,7 +43,7 @@ class Platform {
   virtual void hardwareNoise(uint8_t* out, size_t n) = 0;
   // Bracket for work that blocks the main loop (key derivation, flash). The
   // hardware keeps the LED animated from a timer in between.
-  virtual void busyBegin() = 0;
+  virtual void busyBegin(Busy why) = 0;
   virtual void busyEnd() = 0;
   virtual uint32_t freeRam() = 0;
 };

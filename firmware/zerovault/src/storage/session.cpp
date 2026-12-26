@@ -11,12 +11,12 @@ namespace {
 constexpr uint8_t kTagSeed = 3;
 
 // Keeps the LED running while the main loop is blocked.
-class Busy {
+class BusyScope {
  public:
-  explicit Busy(Platform& hw) : hw_(hw) { hw_.busyBegin(); }
-  ~Busy() { hw_.busyEnd(); }
-  Busy(const Busy&) = delete;
-  Busy& operator=(const Busy&) = delete;
+  BusyScope(Platform& hw, Busy why) : hw_(hw) { hw_.busyBegin(why); }
+  ~BusyScope() { hw_.busyEnd(); }
+  BusyScope(const BusyScope&) = delete;
+  BusyScope& operator=(const BusyScope&) = delete;
 
  private:
   Platform& hw_;
@@ -27,7 +27,7 @@ class Busy {
 static_assert(std::is_trivially_copyable_v<Vault>);
 
 void Session::derive(uint8_t key[kKeySize], const char* pass, size_t n, const Header& h) {
-  Busy busy(hw_);
+  BusyScope busy(hw_, Busy::Deriving);
   deriveKey(key, pass, n, h.salt, h.kdf, s_.arena);
 }
 
@@ -36,7 +36,7 @@ uint32_t Session::calibrate() {
     constexpr uint32_t kTrial = 3;
     const uint8_t salt[kSaltSize] = {};
     uint8_t key[kKeySize];
-    Busy busy(hw_);
+    BusyScope busy(hw_, Busy::Deriving);
     const uint32_t start = hw_.micros();
     deriveKey(key, "calibration", 11, salt, KdfParams{kKdfNewBlocks, kTrial}, s_.arena);
     calibratedPasses_ = choosePasses(kTrial, hw_.micros() - start);
@@ -65,7 +65,7 @@ bool Session::opensInRam() {
 }
 
 bool Session::store(bool bothSlots) {
-  Busy busy(hw_);
+  BusyScope busy(hw_, Busy::Saving);
   const size_t n = seal();
   // Prove the blob decrypts before it can replace anything. commit() then
   // proves flash holds exactly these bytes.
