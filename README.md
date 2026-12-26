@@ -16,6 +16,9 @@ before you trust it with anything.
 - Survives losing power in the middle of a save
 - A demo mode with fake data for filming, and light shows on the onboard LED
 
+**New to this? Start with the [user guide](USER_GUIDE.md).** It goes step by step and
+assumes no experience.
+
 ## Flash it
 
 **Flashing replaces whatever is on the board.** If it runs MicroPython or
