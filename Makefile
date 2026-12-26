@@ -1,4 +1,5 @@
-# ZeroVault build. Targets: test, firmware, check, size, clean.
+# ZeroVault build. Targets: test, firmware, check, clean.
+SHELL    := /bin/bash
 SRC      := firmware/zerovault/src
 BUILD    := build
 PORTABLE := $(wildcard $(SRC)/crypto/*.cpp $(SRC)/vault/*.cpp $(SRC)/entropy/*.cpp \
@@ -15,7 +16,7 @@ TESTFLAGS := -std=c++20 -O1 -g $(SANITIZE) -Wall -Wextra -Werror
 OBJS := $(PORTABLE:%.cpp=$(BUILD)/native/%.o) $(TESTS:%.cpp=$(BUILD)/native/%.o) \
         $(BUILD)/native/monocypher.o
 
-.PHONY: test firmware check size clean
+.PHONY: test firmware check clean
 test: $(BUILD)/native/run-tests
 	$(BUILD)/native/run-tests $(ONLY)
 
@@ -33,6 +34,27 @@ $(BUILD)/native/tests/%.o: tests/%.cpp
 $(BUILD)/native/monocypher.o: $(SRC)/third_party/monocypher/monocypher.c
 	@mkdir -p $(@D)
 	$(CC) -std=c99 -O2 -g $(SANITIZE) -Wall -Wextra -c -o $@ $<
+
+# Options are spelled out because the board's defaults have no filesystem region.
+# --wrap: see the end of src/hal/device.cpp.
+OPT      ?= Optimize2
+FQBN     := rp2040:rp2040:waveshare_rp2040_zero:flash=2097152_131072,freq=200,opt=$(OPT),usbstack=picosdk
+WRAPS    := -Wl,--wrap=rom_reset_usb_boot -Wl,--wrap=rom_reset_usb_boot_extra
+FW       := $(BUILD)/firmware
+
+firmware:
+	@mkdir -p $(FW)
+	arduino-cli compile --fqbn "$(FQBN)" --warnings all \
+	  --build-property "compiler.c.elf.extra_flags=$(WRAPS)" \
+	  --build-path $(abspath $(FW)) firmware/zerovault 2>&1 | tee $(FW)/build.log; \
+	  test $${PIPESTATUS[0]} -eq 0
+	@if grep -E 'zerovault/(src|zerovault).*warning:' $(FW)/build.log | grep -v third_party; then \
+	  echo "Warnings in project code"; exit 1; fi
+	python3 -I tools/check_layout.py $(FW)
+	@mkdir -p dist && cp $(FW)/zerovault.ino.uf2 dist/zerovault.uf2 && ls -l dist
+
+check:
+	python3 -I tools/check_layout.py $(FW)
 
 clean:
 	rm -rf $(BUILD)
