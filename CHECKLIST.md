@@ -16,9 +16,9 @@ the board at the end. It passed on a Mac on 2026-12-27.
 - [ ] Lights, 2 (breathe) at brightness 100 for 10 minutes: the board is warm at most
 
 ## Android phone
-- [ ] Connects with a C-to-C cable, or with an OTG adapter and an A-to-C cable
+- [x] Connects with a C-to-C cable, or with an OTG adapter and an A-to-C cable
 - [ ] The first menu appears on connect; sending an empty line shows it again
-- [ ] No stray codes such as `[1;36m`, and nothing typed appears twice
+- [x] No stray codes such as `[1;36m`, and nothing typed appears twice
 - [ ] Without a PIN, it goes straight to the main menu
 - [ ] With local echo off, the PIN is never visible
 - [ ] No line wraps badly in portrait

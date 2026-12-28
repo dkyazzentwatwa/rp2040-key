@@ -1,12 +1,19 @@
 # ZeroVault
 
+<p align="center">
+  <img src="docs/images/board-and-phone.jpg" height="420" alt="An RP2040-Zero board with its blue light on, next to an Android phone running a serial terminal app">
+  <img src="docs/images/vault-menu.jpg" height="420" alt="ZeroVault's demo on the phone, showing a list of vaults and the passwords in the Email vault">
+</p>
+
 A DIY password manager that runs on a Waveshare RP2040-Zero. Plug it into an
-Android phone over USB-C, open a serial terminal app, and pick from a menu. No companion app, no Wi-Fi, no cloud.
+Android phone over USB-C, open a serial terminal app, and pick from a menu. No
+companion app, no Wi-Fi, no cloud.
 
 It is an educational project. The cryptography is done properly, but the
 hardware has real limits. Read
 [What this does not protect against](#what-this-does-not-protect-against)
-before you trust it with anything.
+before you trust it with anything, and keep a backup. Nobody has audited it, and
+[CHECKLIST.md](CHECKLIST.md) shows what hasn't been tested on a real board yet.
 
 - Simple numbered menus, with nothing to memorize
 - Up to 100 passwords, sorted into vaults you name
@@ -16,6 +23,8 @@ before you trust it with anything.
 - Text backups you can store anywhere
 - Survives losing power in the middle of a save
 - A demo mode with fake data for filming, and light shows on the onboard LED
+
+**[Download the latest version](https://github.com/dkyazzentwatwa/rp2040-key/releases/latest)**
 
 **New to this? Start with the [user guide](USER_GUIDE.md).** It goes step by step and
 assumes no experience.
@@ -28,7 +37,7 @@ CircuitPython, copy your files off first.
 1. Hold **BOOT** and plug the board into a computer. If it is already plugged
    in, hold **BOOT**, tap **RESET**, then let go of **BOOT**.
 2. A drive called `RPI-RP2` appears.
-3. Copy `dist/zerovault.uf2` onto it ([build it](#build-it-yourself) first). The drive disappears and the board
+3. Copy [`zerovault.uf2`](https://github.com/dkyazzentwatwa/rp2040-key/releases/latest) onto it. The drive disappears and the board
    restarts with a dim blue light.
 
 Android can also do step 3 with a file manager, but a computer is less fiddly.

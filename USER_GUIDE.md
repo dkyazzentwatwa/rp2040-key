@@ -34,7 +34,7 @@ an important password.
 **If the board has other software on it, this replaces it.** Updating ZeroVault keeps
 your passwords.
 
-1. Get the file `zerovault.uf2`, or build it as described in the [README](README.md).
+1. Download `zerovault.uf2` from the [latest release](https://github.com/dkyazzentwatwa/rp2040-key/releases/latest).
 2. Hold the **BOOT** button while you plug the board into the computer.
 3. A drive named `RPI-RP2` appears. Copy `zerovault.uf2` onto it.
 4. The drive disappears by itself. That is normal. The light turns dim blue.
