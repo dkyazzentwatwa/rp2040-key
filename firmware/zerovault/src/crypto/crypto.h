@@ -26,6 +26,8 @@ constexpr size_t kKdfWorkSize = size_t{kKdfMaxBlocks} * 1024;
 constexpr uint32_t kKdfNewBlocks = 128;
 constexpr uint32_t kKdfNewMinPasses = 8;
 constexpr uint32_t kKdfTargetMs = 1500;
+// Without a PIN there is nothing to slow down guessing of.
+constexpr KdfParams kKdfNoPin = {kKdfMinBlocks, kKdfMinPasses};
 
 bool kdfParamsOk(const KdfParams& p);
 

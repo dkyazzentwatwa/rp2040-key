@@ -44,6 +44,7 @@ WRAPS    := -Wl,--wrap=rom_reset_usb_boot -Wl,--wrap=rom_reset_usb_boot_extra \
 FW       := $(BUILD)/firmware
 
 firmware:
+	@rm -rf $(FW)/sketch  # arduino-cli keeps copies of deleted files
 	@mkdir -p $(FW)
 	arduino-cli compile --fqbn "$(FQBN)" --warnings all \
 	  --build-property "compiler.c.elf.extra_flags=$(WRAPS)" \

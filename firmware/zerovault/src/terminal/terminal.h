@@ -39,11 +39,11 @@ class Term {
   static constexpr size_t kQueue = 4096;
   char q_[kQueue] = {};
   size_t head_ = 0, used_ = 0;
-  bool color_ = true, overflow_ = false;
+  bool color_ = false, overflow_ = false;
 };
 
 enum class Echo : uint8_t {
-  Full,     // show what is typed
+  Full,     // what is typed may be shown, see showTyped()
   Newline,  // secrets: only move to the next line
   None,     // pasted backup
 };
@@ -55,6 +55,12 @@ class LineInput {
   // Accepts CR, LF or CRLF as one line end, even when split across reads.
   // Handles backspace, drops escape sequences, and notes anything it dropped.
   LineEvent feed(uint8_t b, Term& term, Echo echo);
+
+  // Echoes what was typed so far. Phone apps send whole lines and show them
+  // themselves; PuTTY and `screen` send single keys and show nothing. So the
+  // caller does this only when a line has been left unfinished for a moment.
+  bool hasUnshown() const { return shown_ < charStart_; }
+  void showTyped(Term& term);
 
   // Valid after feed() returned Line, until clear().
   char* text() { return buf_; }
@@ -69,12 +75,13 @@ class LineInput {
 
  private:
   enum class Esc : uint8_t { No, Start, Csi, Ss3, String };
-  void put(uint8_t b, Term& term, Echo echo);
-  void backspace(Term& term, Echo echo);
+  void put(uint8_t b);
+  void backspace(Term& term);
 
   char buf_[kLineMax + 1] = {};
   size_t len_ = 0;
   size_t charStart_ = 0;  // where an unfinished UTF-8 character begins
+  size_t shown_ = 0;      // bytes already echoed
   bool tooLong_ = false, control_ = false, escape_ = false, afterCr_ = false;
   Esc esc_ = Esc::No;
 };

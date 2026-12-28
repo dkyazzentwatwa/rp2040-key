@@ -30,6 +30,7 @@ struct Header {
   uint64_t seq;
   uint8_t nonce[kNonceSize];
   uint32_t cipherLen;
+  bool noPin;  // sealed with an empty passphrase, so it opens without asking
 };
 
 enum class BlobStatus : uint8_t {

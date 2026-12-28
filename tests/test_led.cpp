@@ -119,7 +119,7 @@ TEST(brightness_is_capped_for_everything) {
   CHECK(e.render(1).r == kLedMaxChannel);
   e.lampOff();
   e.setStatusBrightness(100);
-  for (auto s : {LedEngine::Status::Entropy, LedEngine::Status::Deriving, LedEngine::Status::Saving}) {
+  for (auto s : {LedEngine::Status::Deriving, LedEngine::Status::Saving}) {
     e.setStatus(s);
     const auto f = record(e, 100, 10);
     CHECK(std::all_of(f.begin(), f.end(), withinLimits));
@@ -223,8 +223,8 @@ TEST(prefs_survive_power_loss) {
   FakeFlash f;
   PrefsStore a(f);
   Prefs p = a.load();
-  CHECK(p.color && p.lights.mode == -1 && !p.lightsAtBoot);
-  p.color = false;
+  CHECK(!p.color && p.lights.mode == -1 && !p.lightsAtBoot);
+  p.color = true;
   p.lights.mode = findMode("candle");
   p.lightsAtBoot = true;
   for (int i = 1; i <= 5; i++) {
@@ -237,7 +237,7 @@ TEST(prefs_survive_power_loss) {
       g.mem = f.mem;
       PrefsStore s(g);
       Prefs q = s.load();
-      CHECK(q.ledBrightness == 5 && q.lights.mode == findMode("candle") && q.lightsAtBoot && !q.color);
+      CHECK(q.ledBrightness == 5 && q.lights.mode == findMode("candle") && q.lightsAtBoot && q.color);
       q.ledBrightness = 77;
       g.cut = cut;
       g.cutAt = g.ops + at;

@@ -11,7 +11,8 @@ struct Collected {
   std::string echoed;
 };
 
-Collected collect(const std::string& bytes, Echo echo = Echo::Full) {
+// `slow` is a person typing key by key; otherwise whole lines arrive at once.
+Collected collect(const std::string& bytes, Echo echo = Echo::Full, bool slow = true) {
   Collected c;
   LineInput in;
   Term t;
@@ -27,7 +28,7 @@ Collected collect(const std::string& bytes, Echo echo = Echo::Full) {
       c.interrupts++;
       in.clear();
     }
-    t.pump(out);
+    if (slow && echo == Echo::Full) in.showTyped(t);
     while (!t.idle()) t.pump(out);
   }
   c.echoed = out.text;
@@ -57,6 +58,8 @@ TEST(backspace_and_utf8) {
   CHECK(collect("ab\x7f\n").echoed == "ab\b \b\r\n");
   CHECK(collect("secret\x7f\n", Echo::Newline).echoed == "\r\n");
   CHECK(collect("secret\n", Echo::None).echoed.empty());
+  // Phone apps send whole lines and show them themselves.
+  CHECK(collect("list\r\nab\x7f" "c\r\n", Echo::Full, false).echoed == "\r\n\r\n");
 }
 
 TEST(escape_sequences_are_dropped) {

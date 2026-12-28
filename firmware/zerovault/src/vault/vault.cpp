@@ -8,9 +8,11 @@
 namespace zv {
 namespace {
 
-constexpr uint16_t kFormat = 1;
-constexpr Field kFields[kFieldCount] = {Field::Label, Field::User, Field::Password, Field::Tag,
-                                        Field::Note};
+constexpr uint16_t kFormat = 2;
+// Version 1.0 had a free-text tag per entry instead of vaults.
+constexpr uint16_t kFormatTags = 1;
+constexpr size_t kTagMax = 16;
+constexpr Field kFields[kFieldCount] = {Field::Label, Field::User, Field::Password, Field::Note};
 
 bool isRequired(Field f) { return f == Field::Label || f == Field::Password; }
 
@@ -21,21 +23,9 @@ size_t fieldMax(Field f) {
     case Field::Label: return kLabelMax;
     case Field::User: return kUserMax;
     case Field::Password: return kPasswordMax;
-    case Field::Tag: return kTagMax;
     case Field::Note: return kNoteMax;
   }
   return 0;
-}
-
-const char* fieldName(Field f) {
-  switch (f) {
-    case Field::Label: return "Label";
-    case Field::User: return "Username";
-    case Field::Password: return "Password";
-    case Field::Tag: return "Tag";
-    case Field::Note: return "Note";
-  }
-  return "";
 }
 
 char* fieldPtr(Entry& e, Field f) {
@@ -43,7 +33,6 @@ char* fieldPtr(Entry& e, Field f) {
     case Field::Label: return e.label;
     case Field::User: return e.user;
     case Field::Password: return e.password;
-    case Field::Tag: return e.tag;
     case Field::Note: break;
   }
   return e.note;
@@ -70,6 +59,7 @@ void Vault::init() {
   wipe(this, sizeof *this);
   nextId = 1;
   autoLockMinutes = kAutoLockDefault;
+  memcpy(groups[0], kDefaultGroup, sizeof kDefaultGroup);
 }
 
 Entry* Vault::byId(uint16_t id) {
@@ -109,6 +99,44 @@ bool Vault::remove(uint16_t id) {
   return true;
 }
 
+size_t Vault::groupSize(size_t g) const {
+  size_t n = 0;
+  for (size_t i = 0; i < count; i++) n += entries[i].group == g;
+  return n;
+}
+
+int Vault::findGroup(const char* name) const {
+  for (size_t g = 0; g < kMaxGroups; g++) {
+    if (groupUsed(g) && equalsFold(groups[g], name)) return static_cast<int>(g);
+  }
+  return -1;
+}
+
+int Vault::addGroup(const char* name) {
+  for (size_t g = 0; g < kMaxGroups; g++) {
+    if (groupUsed(g)) continue;
+    return renameGroup(g, name) == FieldError::None ? static_cast<int>(g) : -1;
+  }
+  return -1;
+}
+
+FieldError Vault::renameGroup(size_t g, const char* name) {
+  const size_t n = strlen(name);
+  if (n == 0) return FieldError::Required;
+  if (n > kGroupMax) return FieldError::TooLong;
+  if (!isCleanText(name, n)) return FieldError::BadText;
+  wipe(groups[g], sizeof groups[g]);
+  memcpy(groups[g], name, n);
+  return FieldError::None;
+}
+
+void Vault::removeGroup(size_t g) {
+  for (size_t i = count; i-- > 0;) {
+    if (entries[i].group == g) remove(entries[i].id);
+  }
+  wipe(groups[g], sizeof groups[g]);
+}
+
 size_t Vault::serialize(uint8_t* out) const {
   uint8_t* p = out;
   const auto put = [&p](uint64_t v, size_t n) {
@@ -121,16 +149,18 @@ size_t Vault::serialize(uint8_t* out) const {
   put(autoLockMinutes, 2);
   memcpy(p, seed, kSeedSize);
   p += kSeedSize;
+  const auto putText = [&](const char* s) {
+    const size_t n = strlen(s);
+    put(n, 1);
+    memcpy(p, s, n);
+    p += n;
+  };
+  for (const auto& name : groups) putText(name);
   for (size_t i = 0; i < count; i++) {
     const Entry& e = entries[i];
     put(e.id, 2);
-    for (Field f : kFields) {
-      const char* s = fieldPtr(e, f);
-      const size_t n = strlen(s);
-      put(n, 1);
-      memcpy(p, s, n);
-      p += n;
-    }
+    put(e.group, 1);
+    for (Field f : kFields) putText(fieldPtr(e, f));
   }
   const size_t used = static_cast<size_t>(p - out);
   const size_t padded = (used + kPadStep - 1) / kPadStep * kPadStep;
@@ -146,19 +176,37 @@ bool Vault::deserialize(const uint8_t* p, size_t n) {
   nextId = r.u16();
   autoLockMinutes = r.u16();
   r.bytes(seed, kSeedSize);
-  bool ok = r.ok() && format == kFormat && total <= kMaxEntries &&
+  const bool tags = format == kFormatTags;
+  bool ok = r.ok() && (format == kFormat || tags) && total <= kMaxEntries &&
             autoLockMinutes >= kAutoLockMin && autoLockMinutes <= kAutoLockMax;
+  const auto text = [&](char* out, size_t max) {  // out is zeroed and holds max + 1
+    const size_t len = r.u8();
+    if (!r.ok() || len > max) return false;
+    r.bytes(out, len);
+    return r.ok() && isCleanText(out, len);
+  };
+  if (ok && !tags) {
+    wipe(groups, sizeof groups);
+    for (auto& name : groups) ok = ok && text(name, kGroupMax);
+  }
   for (size_t i = 0; ok && i < total; i++) {
     Entry& e = entries[i];
     const uint16_t id = r.u16();
     ok = id != 0 && !byId(id);
+    if (!tags) {
+      e.group = r.u8();
+      ok = ok && groupUsed(e.group);
+    }
     for (Field f : kFields) {
-      if (!ok) break;
-      const size_t len = r.u8();
-      ok = r.ok() && len <= fieldMax(f);
-      if (!ok) break;
-      r.bytes(fieldPtr(e, f), len);
-      ok = r.ok() && checkField(f, fieldPtr(e, f), len) == FieldError::None;
+      if (tags && f == Field::Note) {
+        char tag[kTagMax + 1] = {};
+        ok = ok && text(tag, kTagMax);
+        int g = ok && tag[0] ? findGroup(tag) : 0;
+        if (g < 0) g = addGroup(tag);
+        e.group = static_cast<uint8_t>(g < 0 ? 0 : g);  // no room: the default one
+        wipe(tag, sizeof tag);
+      }
+      ok = ok && text(fieldPtr(e, f), fieldMax(f)) && (fieldPtr(e, f)[0] || !isRequired(f));
     }
     e.id = id;
     if (ok) count++;

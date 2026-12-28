@@ -180,7 +180,8 @@ TEST(blob_rejects_hostile_headers) {
   CHECK(with(4, 2, 1) == BlobStatus::Unsupported);
   CHECK(with(5, 9, 1) == BlobStatus::Unsupported);
   CHECK(with(6, 4, 1) == BlobStatus::Unsupported);
-  CHECK(with(7, 1, 1) == BlobStatus::Malformed);
+  CHECK(with(7, 1, 1) == BlobStatus::Ok);  // the no-PIN flag; the MAC still covers it
+  CHECK(with(7, 2, 1) == BlobStatus::Malformed);
   for (uint32_t blocks : {0u, 7u, 129u, 0xFFFFFFFFu}) CHECK(with(8, blocks, 4) == BlobStatus::Malformed);
   for (uint32_t passes : {0u, 401u, 0xFFFFFFFFu}) CHECK(with(12, passes, 4) == BlobStatus::Malformed);
   CHECK(with(32, 78, 4) == BlobStatus::Malformed);  // seq must match the nonce

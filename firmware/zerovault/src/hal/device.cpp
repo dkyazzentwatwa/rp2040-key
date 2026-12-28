@@ -151,7 +151,7 @@ void deviceSetup() {
   noiseBegin();
   const char* id = rp2040.getChipID();
   gRng.mix(kTagBoardId, id, strlen(id));  // makes boards differ; not entropy
-  gRng.stir();
+  gRng.gather();
   Serial.begin(115200);
   if (gFlash.valid()) gApp.begin();
 }

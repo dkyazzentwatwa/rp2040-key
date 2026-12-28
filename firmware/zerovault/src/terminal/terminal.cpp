@@ -93,6 +93,7 @@ LineEvent LineInput::feed(uint8_t b, Term& term, Echo echo) {
     esc_ = Esc::No;
     if (charStart_ != len_) control_ = true;  // unfinished UTF-8
     buf_[len_] = '\0';
+    if (shown_ && echo == Echo::Full) showTyped(term);
     if (echo != Echo::None) term.nl();
     return LineEvent::Line;
   }
@@ -117,12 +118,18 @@ LineEvent LineInput::feed(uint8_t b, Term& term, Echo echo) {
       return LineEvent::None;
     case 0x03: return LineEvent::Interrupt;  // Ctrl-C
     case 0x08:
-    case 0x7F: backspace(term, echo); return LineEvent::None;
-    default: put(b, term, echo); return LineEvent::None;
+    case 0x7F: backspace(term); return LineEvent::None;
+    default: put(b); return LineEvent::None;
   }
 }
 
-void LineInput::put(uint8_t b, Term& term, Echo echo) {
+void LineInput::showTyped(Term& term) {
+  if (!hasUnshown()) return;
+  term.print(buf_ + shown_, charStart_ - shown_);
+  shown_ = charStart_;
+}
+
+void LineInput::put(uint8_t b) {
   if (tooLong_) return;
   if (b < 0x20) {
     control_ = true;
@@ -138,7 +145,6 @@ void LineInput::put(uint8_t b, Term& term, Echo echo) {
   const size_t have = len_ - charStart_;
   uint32_t cp;
   if (decodeUtf8(start, have, &cp) == have && isPrintable(cp)) {
-    if (echo == Echo::Full) term.print(start, have);
     charStart_ = len_;
     return;
   }
@@ -151,21 +157,23 @@ void LineInput::put(uint8_t b, Term& term, Echo echo) {
   }
 }
 
-void LineInput::backspace(Term& term, Echo echo) {
+void LineInput::backspace(Term& term) {
   if (tooLong_ || len_ == 0) return;
-  const bool wasWhole = charStart_ == len_;
   while (len_ > 0) {
     const uint8_t c = static_cast<uint8_t>(buf_[--len_]);
     buf_[len_] = '\0';
     if ((c & 0xC0) != 0x80) break;
   }
   charStart_ = len_;
-  if (echo == Echo::Full && wasWhole) term.print("\b \b");
+  if (shown_ > len_) {
+    term.print("\b \b");
+    shown_ = len_;
+  }
 }
 
 void LineInput::clear() {
   wipe(buf_, sizeof buf_);
-  len_ = charStart_ = 0;
+  len_ = charStart_ = shown_ = 0;
   tooLong_ = control_ = escape_ = false;
 }
 

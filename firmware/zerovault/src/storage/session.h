@@ -19,6 +19,9 @@ class Session {
   Vault& vault() { return s_.vault; }
   bool unlocked() const { return unlocked_; }
   const Header& header() const { return header_; }
+  bool hasPin() const { return !header_.noPin; }  // while unlocked
+
+  // An empty passphrase means no PIN: anyone can open the vault.
 
   // First run: an empty vault under a new passphrase, written to both slots.
   bool create(const char* pass, size_t n);
@@ -35,6 +38,7 @@ class Session {
   // Restore, in steps. The blob goes into importBuffer() first.
   uint8_t* importBuffer() { return s_.blob; }
   BlobStatus importCheck(size_t n);
+  bool importNeedsPin() const { return importNeedsPin_; }  // after importCheck()
   // Decrypts and fully validates. Nothing is replaced yet.
   OpenResult importOpen(const char* pass, size_t n, uint16_t* entries);
   // Replaces the vault, under a fresh key derived from the same passphrase.
@@ -58,6 +62,7 @@ class Session {
   bool unlocked_ = false;
   Header header_ = {};
   size_t importLen_ = 0;
+  bool importNeedsPin_ = true;
   uint32_t calibratedPasses_ = 0;
 
   // Everything secret, in one object so one call clears it all.

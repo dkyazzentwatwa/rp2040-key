@@ -12,6 +12,7 @@ constexpr uint8_t kMagic[4] = {'Z', 'V', 'L', 'T'};
 constexpr uint8_t kVersion = 1;
 constexpr uint8_t kAlgorithm = 1;  // Argon2id + XChaCha20-Poly1305
 constexpr uint8_t kLanes = 1;
+constexpr uint8_t kFlagNoPin = 1;
 
 // Offsets in the header.
 constexpr size_t kOffVersion = 4;
@@ -33,6 +34,7 @@ void writeHeader(uint8_t* p, const Header& h) {
   p[kOffVersion] = kVersion;
   p[kOffAlgorithm] = kAlgorithm;
   p[kOffLanes] = kLanes;
+  p[kOffFlags] = h.noPin ? kFlagNoPin : 0;
   putLe(p + kOffBlocks, h.kdf.blocks, 4);
   putLe(p + kOffPasses, h.kdf.passes, 4);
   memcpy(p + kOffSalt, h.salt, kSaltSize);
@@ -54,7 +56,9 @@ BlobStatus readHeader(const uint8_t* p, size_t n, Header& h) {
   memcpy(h.nonce, p + kOffNonce, kNonceSize);
   h.cipherLen = static_cast<uint32_t>(getLe(p + kOffCipherLen, 4));
 
-  uint8_t reserved = p[kOffFlags];
+  h.noPin = p[kOffFlags] & kFlagNoPin;
+
+  uint8_t reserved = p[kOffFlags] & static_cast<uint8_t>(~kFlagNoPin);
   for (size_t i = kOffReserved; i < kHeaderSize; i++) reserved |= p[i];
   const bool ok = reserved == 0 && kdfParamsOk(h.kdf) && h.cipherLen >= kPadStep &&
                   h.cipherLen <= kPlainMax && h.cipherLen % kPadStep == 0 &&

@@ -40,6 +40,10 @@ void Rng::stir() {
   wipe(noise, sizeof noise);
 }
 
+void Rng::gather() {
+  for (int i = 0; i < 64; i++) stir();
+}
+
 void Rng::typed(uint8_t byte, uint32_t micros) {
   uint8_t* p = samples_ + samplesUsed_;
   p[0] = byte;
@@ -53,45 +57,6 @@ void Rng::flushTyped() {
   mix(kTagTyped, samples_, samplesUsed_);
   wipe(samples_, sizeof samples_);
   samplesUsed_ = 0;
-}
-
-uint32_t estimateLineBits(const char* s, size_t n) {
-  // One bit per character that is not a repeat of the last two and does not
-  // continue a run such as "abc" or "321". Then no more than two bits per
-  // distinct character in the line. People are bad at being random.
-  bool seen[256] = {};
-  uint32_t bits = 0, distinct = 0;
-  for (size_t i = 0; i < n; i++) {
-    const uint8_t c = static_cast<uint8_t>(s[i]);
-    if (!seen[c]) {
-      seen[c] = true;
-      distinct++;
-    }
-    const int d1 = i >= 1 ? c - static_cast<uint8_t>(s[i - 1]) : 99;
-    const int d2 = i >= 2 ? static_cast<uint8_t>(s[i - 1]) - static_cast<uint8_t>(s[i - 2]) : 98;
-    const bool repeat = d1 == 0 || (i >= 2 && s[i] == s[i - 2]);
-    const bool run = d1 == d2 && d1 >= -1 && d1 <= 1;
-    if (!repeat && !run) bits++;
-  }
-  return bits < distinct * 2 ? bits : distinct * 2;
-}
-
-uint32_t Rng::creditLine(const char* s, size_t n) {
-  uint8_t h[4];
-  crypto_blake2b(h, sizeof h, reinterpret_cast<const uint8_t*>(s), n);
-  uint32_t tag;
-  memcpy(&tag, h, sizeof tag);
-  const size_t cap = sizeof seenLines_ / sizeof seenLines_[0];
-  const size_t known = seenCount_ < cap ? seenCount_ : cap;
-  for (size_t i = 0; i < known; i++) {
-    if (seenLines_[i] == tag) return 0;
-  }
-  seenLines_[seenCount_++ % cap] = tag;
-  uint32_t bits = estimateLineBits(s, n);
-  if (bits > kEntropyMaxBitsPerLine) bits = kEntropyMaxBitsPerLine;
-  credit_ += bits;
-  if (credit_ > kEntropyTargetBits) credit_ = kEntropyTargetBits;
-  return bits;
 }
 
 void Rng::bytes(void* out, size_t n) {
@@ -126,9 +91,6 @@ void Rng::wipeState() {
   wipe(pool_, sizeof pool_);
   wipe(samples_, sizeof samples_);
   samplesUsed_ = 0;
-  wipe(seenLines_, sizeof seenLines_);
-  credit_ = 0;
-  seenCount_ = 0;
 }
 
 size_t passwordAlphabet(const PasswordOptions& o, char* out) {

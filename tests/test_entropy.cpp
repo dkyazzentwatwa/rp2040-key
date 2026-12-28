@@ -59,30 +59,27 @@ TEST(rng_output_depends_on_every_input) {
   CHECK(blocks.size() == 1000);
 }
 
-TEST(typing_credit_is_conservative) {
-  const auto bits = [](const std::string& s) { return estimateLineBits(s.data(), s.size()); };
-  CHECK(bits("") == 0);
-  CHECK(bits("aaaaaaaaaaaaaaaaaaaa") <= 1);
-  CHECK(bits("abababababababab") <= 2);
-  CHECK(bits("abcdefghijklmnopqrstuvwxyz") <= 3);
-  CHECK(bits("9876543210") <= 3);
-  CHECK(bits("kd83hflq0x7gnw2") >= 12);
-
-  FakePlatform hw;
-  Rng rng(hw);
-  const std::string line = "fj39dkw0qpzmx7ty4hgbv2ncl5rae8s1u";
-  CHECK(rng.creditLine(line.data(), line.size()) == kEntropyMaxBitsPerLine);
-  CHECK(rng.creditLine(line.data(), line.size()) == 0);  // repeats earn nothing
-  CHECK(!rng.userReady());
-  int lines = 1;
-  std::mt19937 r(5);
-  while (!rng.userReady()) {
-    std::string s;
-    for (int i = 0; i < 40; i++) s += static_cast<char>('a' + r() % 26);
-    rng.creditLine(s.data(), s.size());
-    lines++;
+TEST(gather_uses_every_batch_of_noise) {
+  class OneBitOfNoise : public FakePlatform {
+   public:
+    int batch = 0, changed = -1;
+    void hardwareNoise(uint8_t* out, size_t n) override {
+      std::memset(out, 0, n);
+      if (batch++ == changed) out[n - 1] = 1;
+    }
+  };
+  std::set<std::string> seen;
+  for (int i = -1; i < 64; i++) {
+    OneBitOfNoise hw;
+    hw.changed = i;
+    Rng rng(hw);
+    rng.gather();
+    CHECK(hw.batch == 64);
+    char out[16];
+    rng.bytes(out, sizeof out);
+    seen.insert(std::string(out, sizeof out));
   }
-  CHECK(lines >= 6);
+  CHECK(seen.size() == 65);
 }
 
 TEST(generated_passwords) {

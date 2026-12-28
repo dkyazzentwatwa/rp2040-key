@@ -1,10 +1,11 @@
-// The user interface: a non-blocking state machine over a line-based terminal.
+// The user interface: numbered menus over a line-based terminal. A non-blocking
+// state machine, where every state is one screen or one question.
 //
-//   app.cpp          connect, lock, timers, input routing
-//   app_setup.cpp    first run, unlock, passphrases, wipe
-//   app_entries.cpp  list, find, show, reveal, add, edit, del, gen, phrase
-//   app_backup.cpp   backup and restore
-//   app_device.cpp   settings, lamp, lights, status, help
+//   app.cpp         connect, lock, timers, input routing, main menu
+//   app_setup.cpp   first run, PIN, unlocking, erasing, demo
+//   app_vaults.cpp  vaults, passwords, search, password generator
+//   app_backup.cpp  backup and restore
+//   app_device.cpp  settings, lights
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -18,11 +19,10 @@
 
 namespace zv {
 
-constexpr char kVersionText[] = "1.0.0";
-constexpr size_t kPassphraseMin = 12;  // characters
-constexpr size_t kPassphraseMax = 128;  // bytes
+constexpr char kVersionText[] = "2.0.0";
+constexpr size_t kPinMin = 4;    // characters
+constexpr size_t kPinMax = 128;  // bytes
 constexpr uint32_t kMaxDelaySeconds = 64;
-constexpr char kEchoTip[] = "Tip: turn off local echo and logging.";
 
 class App {
  public:
@@ -51,153 +51,168 @@ class App {
 
  private:
   enum class State : uint8_t {
-    Offline,         // no terminal connected
-    Welcome,         // first run
-    Broken,          // storage holds something we can't open
-    Entropy,
-    NewPass,
-    ReviewPhrase,    // offered a generated passphrase
-    ConfirmPass,
+    Offline,  // no terminal connected
+
+    // Menus. "0" goes back and an empty line shows the menu again.
+    Welcome,     // first run
+    Broken,      // storage holds something we can't open
+    Main,
+    Vaults,
+    Items,       // the passwords in one vault, or search results
+    Item,        // one password, on screen
+    EditItem,
+    PickVault,   // where to save or move a password
+    HowPassword, // make one, or type one
+    Generate,
+    Generated,   // a new password, on screen
+    Backup,
+    Settings,
+    Lights,
+    LastMenu = Lights,
+
+    // Questions. "cancel" goes back.
     Locked,
-    Ready,           // unlocked, waiting for a command
-    ListMore,
-    Hide,            // a secret is on screen; Enter clears it
-    AskArg,
-    EntryField,      // add and edit
-    EntryGen,        // generator options inside add and edit
-    DelConfirm,
-    OldPass,
+    NewPin,
+    AgainPin,
+    OldPin,
+    EraseConfirm,
+    VaultName,
+    SearchFor,
+    ItemField,
+    ItemPassword,
+    DeleteItem,
+    DeleteVault,
     BackupOut,
     RestorePaste,
-    RestoreDrain,    // swallowing the rest of a bad paste
-    RestorePass,
+    RestoreDrain,  // swallowing the rest of a bad paste
+    RestorePin,
     RestoreConfirm,
-    Settings,
     SettingValue,
-    WipeConfirm,
+    LightValue,
   };
   // Slow work, started once the message announcing it has been sent.
   enum class Job : uint8_t { None, Unlock, Create, CheckOld, Change, ImportOpen, ImportCommit };
-  enum class Goal : uint8_t { Create, Change, Restore };
+  enum class Goal : uint8_t { Create, Change, Remove };  // what the PIN questions are for
 
-  struct Command {
-    const char* name;
-    uint8_t number;  // menu number, 0 if it has none
-    bool whenLocked;
-    bool inDemo;
-    const char* usage;
-    const char* help;
-    void (App::*run)(char* args);
+  // A menu answer: a number, a lower-case letter, or neither.
+  struct Pick {
+    uint32_t number = 0;
+    char letter = '\0';
   };
-  static const Command kCommands[];
-  static const size_t kCommandCount;
-  static const Command* findCommand(const char* word);
-  // True if this text would be taken as a command at the locked prompt.
-  static bool looksLikeLockedCommand(const char* s);
+  static Pick parsePick(const char* s);
 
   // app.cpp
+  static bool isMenu(State s) { return s > State::Offline && s <= State::LastMenu; }
+  void go(State s);    // changes state, and pushes a visible password off screen
+  void show(State s);  // goes to a menu and prints it
+  void back();
+  void home();         // the screen that fits the current situation
+  void title(const char* s);
+  void ask(const char* question);  // prints a prompt and remembers it
+  void askAgain() { ask(prompt_); }
+  void refuse(const char* problem);  // says what is wrong and asks again
+  void say(Ink c, const char* s) { term_.line(c, s); }
   void banner();
-  void home();              // the prompt that fits the current situation
-  void goHome();            // clears scratch data, then home()
-  void prompt(const char* s);
-  void ready();
-  Term& say(Ink c, const char* s) { return term_.line(c, s); }
   void lock(const char* why);
   void clearScratch();
   void dropSecrets();
   void handleLine();
-  void route(char* s, size_t n);
-  bool runCommand(char* s);
-  void refuse(const char* s);
+  void route(char* s);
+  bool confirmed(const char* s, const char* otherwise);
   void updateLed();
   void runJob();
   Echo echoMode() const;
+  bool open() const { return session_.unlocked() || demo_; }
   bool holdsSecrets() const;
   bool saveVault();
-  bool isIdleHome() const;
+  void showMain();
+  void onMain(Pick p);
 
   // app_setup.cpp
   void showWelcome();
+  void onWelcome(Pick p, const char* s);
   void showBroken();
-  void onWelcome(char* s);
-  void onBroken(char* s);
-  void onLocked(char* s, size_t n);
-  void askEntropy(Goal g);
-  void onEntropy(const char* s, size_t n);
-  void progressBar();
-  void askNewPass();
-  void onNewPass(char* s, size_t n);
-  void offerPhrase();
-  void onReviewPhrase(const char* s);
-  void onConfirmPass(char* s, size_t n);
-  void onOldPass(char* s, size_t n);
+  void onBroken(Pick p, const char* s);
+  void showLocked();
+  static bool isLockedWord(const char* s);
+  bool runLockedWord(const char* s);
+  void onLocked(const char* s);
+  void askNewPin(Goal g);
+  void onNewPin(const char* s);
+  void onAgainPin(const char* s);
+  void askOldPin(Goal g);
+  void onOldPin(const char* s);
+  bool takePin(const char* s);  // into scratch_.pin
+  void unlock();
   void jobUnlock();
   void jobCreate();
   void jobCheckOld();
   void jobChange();
-  void wrongPassphrase();
+  void wrongPin();
   bool delayed();
-  void cmdPasswd(char*);
-  void cmdLock(char*);
-  void cmdWipe(char*);
-  void onWipeConfirm(const char* s);
-  void cmdDemo(char*);
+  void askErase();
+  void onErase(const char* s);
+  void startDemo();
 
-  // app_entries.cpp
-  void buildMap(const char* find);
-  void listPage();
-  void onListMore(char* s, size_t n);
-  Entry* pick(const char* args);
-  void askArg(const Command* c, const char* question);
-  void onAskArg(char* s);
-  void showField(const char* name, const char* value);
-  void cmdList(char*);
-  void cmdFind(char* args);
-  void cmdShow(char* args);
-  void cmdReveal(char* args);
+  // app_vaults.cpp
+  size_t listVaults();
+  int vaultAt(uint32_t number) const;
+  void showVaults();
+  void onVaults(Pick p);
+  void askVaultName(int group);
+  void onVaultName(const char* s);
+  void onSearch(const char* s);
+  void buildItems();
+  void showItems();
+  void onItems(Pick p);
+  void showItem();
+  void onItem(Pick p);
+  void onDeleteItem(const char* s);
+  void onDeleteVault(const char* s);
   void showSecret(const char* s);
-  void hideSecret();
-  void onHide(char* s, size_t n);
-  void cmdAdd(char*);
-  void cmdEdit(char* args);
-  void askField();
-  void onEntryField(char* s, size_t n);
-  void onEntryGen(char* s);
-  void nextField();
-  void finishEntry();
-  void cmdDel(char* args);
-  void onDelConfirm(const char* s);
-  void cmdGen(char* args);
-  void cmdPhrase(char* args);
-  bool parseGenOptions(char* args, PasswordOptions* o);
+  void startAdd(bool keepPassword);
+  bool vaultFull();
+  void askField(Field f);
+  void onItemField(const char* s);
+  void onItemPassword(const char* s, size_t n);
+  void showHowPassword();
+  void onHowPassword(Pick p);
+  void passwordReady();
+  void saveItem();
+  void showEditItem();
+  void onEditItem(Pick p);
+  void showPickVault();
+  void onPickVault(Pick p);
+  void showGenerate();
+  void onGenerate(Pick p);
+  void onGenerated(Pick p);
+  bool fieldProblem(FieldError e, size_t n, size_t max);
 
   // app_backup.cpp
-  void cmdBackup(char*);
+  void showBackup();
+  void onBackup(Pick p);
+  void startBackup();
   void streamBackup();
-  void cmdRestore(char*);
-  void beginRestore();
   void askPaste();
-  void onPaste(char* s, size_t n);
+  void onPaste(char* s);
   void pasteFailed(const char* why);
   void onDrain(const char* s);
-  void onRestorePass(char* s, size_t n);
+  void onRestorePin(const char* s);
   void onRestoreConfirm(const char* s);
   void jobImportOpen();
   void jobImportCommit();
 
   // app_device.cpp
-  void cmdHelp(char*);
-  void cmdMenu(char*);
-  void cmdAbout(char*);
-  void cmdStatus(char*);
-  void cmdColor(char* args);
-  void cmdSettings(char*);
-  void onSettings(char* s, size_t n);
+  void showSettings();
+  void onSettings(Pick p);
   void onSettingValue(const char* s);
+  void about();
   bool savePrefs();
-  void cmdLamp(char* args);
-  void cmdLights(char* args);
-  void startLights(int mode, char* args);
+  void applyPrefs();
+  void showLights();
+  void onLights(Pick p);
+  void askLight(char what);
+  void onLightValue(const char* s);
   void announceShow();
 
   VaultStore& store_;
@@ -213,24 +228,27 @@ class App {
   State state_ = State::Offline;
   Job job_ = Job::None;
   Goal goal_ = Goal::Create;
+  const char* prompt_ = "";
   bool demo_ = false;
+  bool secretShown_ = false;
   uint32_t lastActivity_ = 0;
   uint8_t wrongCount_ = 0;
   uint32_t wrongAt_ = 0;
-  uint32_t bootMs_ = 0;
-  uint32_t uptimeS_ = 0;
-  uint32_t uptimeMark_ = 0;
 
-  // What the numbers on screen refer to.
-  uint16_t map_[kMaxEntries] = {};
-  uint16_t mapCount_ = 0;
-  uint16_t listAt_ = 0;
+  // What the numbers on screen mean, until the list is shown again.
+  uint8_t vaultMap_[kMaxGroups] = {};
+  uint8_t vaultCount_ = 0;
+  uint16_t itemMap_[kMaxEntries] = {};
+  uint16_t itemCount_ = 0;
+  uint16_t page_ = 0;
 
-  const Command* pending_ = nullptr;  // waiting for its argument
+  int group_ = -1;        // the vault being looked at, or -1 for search results
+  uint16_t itemId_ = 0;   // the password being looked at; 0 while adding
+  bool renaming_ = false;
+  bool fromGenerator_ = false;
+  Field field_ = Field::Label;
   uint8_t setting_ = 0;
-  uint16_t entryId_ = 0;  // being edited or deleted; 0 while adding
-  uint8_t field_ = 0;
-  bool secretShown_ = false;
+  char light_ = '\0';
   int showIndex_ = -1;
 
   size_t streamAt_ = 0;
@@ -240,16 +258,15 @@ class App {
 
   // Scratch secrets, wiped by clearScratch().
   struct Scratch {
-    char pass[kPassphraseMax + 1];
-    size_t passLen;
-    char again[kPassphraseMax + 1];
+    char pin[kPinMax + 1];
+    size_t pinLen;
     Entry draft;
   } scratch_ = {};
+  char search_[kLabelMax + 1] = {};
 };
 
 // Shared helpers.
 char* trimSpaces(char* s);                       // in place, both ends
-char* nextWord(char** rest);                     // splits at spaces, "" at the end
 bool parseNumber(const char* s, uint32_t* out);  // digits only
 
 }  // namespace zv

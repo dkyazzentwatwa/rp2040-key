@@ -94,8 +94,7 @@ struct Device {
 };
 
 inline zv::Entry makeEntry(const std::string& label, const std::string& user,
-                           const std::string& password, const std::string& tag = "",
-                           const std::string& note = "") {
+                           const std::string& password, const std::string& note = "") {
   zv::Entry e = {};
   using zv::Field;
   const auto set = [&e](Field f, const std::string& s) {
@@ -104,7 +103,6 @@ inline zv::Entry makeEntry(const std::string& label, const std::string& user,
   set(Field::Label, label);
   set(Field::User, user);
   set(Field::Password, password);
-  set(Field::Tag, tag);
   set(Field::Note, note);
   return e;
 }

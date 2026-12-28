@@ -45,7 +45,9 @@ uint32_t Session::calibrate() {
 }
 
 void Session::newKey(const char* pass, size_t n) {
-  header_.kdf = KdfParams{kKdfNewBlocks, calibrate()};
+  rng_.gather();
+  header_.noPin = n == 0;
+  header_.kdf = n == 0 ? kKdfNoPin : KdfParams{kKdfNewBlocks, calibrate()};
   rng_.bytes(header_.salt, kSaltSize);
   derive(s_.key, pass, n, header_);
 }
@@ -76,10 +78,10 @@ bool Session::store(bool bothSlots) {
 }
 
 bool Session::create(const char* pass, size_t n) {
-  s_.vault.init();
-  rng_.bytes(s_.vault.seed, kSeedSize);
   header_ = {};
   newKey(pass, n);
+  s_.vault.init();
+  rng_.bytes(s_.vault.seed, kSeedSize);
   unlocked_ = store(true);
   if (!unlocked_) lock();
   return unlocked_;
@@ -133,6 +135,7 @@ BlobStatus Session::importCheck(size_t n) {
   if (s != BlobStatus::Ok) return s;
   if (total != n) return BlobStatus::Malformed;
   importLen_ = h.cipherLen;
+  importNeedsPin_ = !h.noPin;
   return s;
 }
 

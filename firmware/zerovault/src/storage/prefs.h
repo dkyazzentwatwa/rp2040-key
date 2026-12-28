@@ -9,7 +9,7 @@
 namespace zv {
 
 struct Prefs {
-  bool color = true;    // terminal colours
+  bool color = false;   // terminal colours; not every app understands the codes
   bool ledGrb = false;  // LED byte order: GRB, or RGB
   uint8_t ledBrightness = kStatusBrightnessDefault;
   Lights lights;        // what `lights save` stored

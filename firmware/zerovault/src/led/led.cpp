@@ -328,7 +328,7 @@ Rgb LedEngine::render(uint32_t nowMs) {
     if (error > 750 || (error <= 500 && error > 250)) c = widen({255, 0, 0});
   } else if (status_ == Status::Saving) {
     if (statusMs_ % 800 < 400) c = widen({255, 130, 0});
-  } else if (status_ == Status::Deriving || status_ == Status::Entropy) {
+  } else if (status_ == Status::Deriving) {
     c = scale(widen({150, 0, 255}), kFull / 8 + mul(wave(statusMs_, 1600), kFull * 7 / 8));
   } else if (lamp_) {
     c = widen(lampColor_);

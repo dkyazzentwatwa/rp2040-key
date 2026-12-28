@@ -14,7 +14,7 @@ static std::vector<uint8_t> image(int entries) {
   auto d = std::make_unique<Device>(f);
   CHECK(d->store.state() == StoreState::Blank);
   CHECK(d->create(kPass));
-  for (int i = 0; i < entries; i++) d->session.vault().add(makeEntry("site" + std::to_string(i), std::string(40, 'u'), "secret", "", std::string(60, 'n')));
+  for (int i = 0; i < entries; i++) d->session.vault().add(makeEntry("site" + std::to_string(i), std::string(40, 'u'), "secret", std::string(60, 'n')));
   CHECK(d->session.save());
   return f.mem;
 }

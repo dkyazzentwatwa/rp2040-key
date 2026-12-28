@@ -66,7 +66,7 @@ struct Lights {
 class LedEngine {
  public:
   enum class Base : uint8_t { Off, Locked, Unlocked };
-  enum class Status : uint8_t { None, Entropy, Deriving, Saving };
+  enum class Status : uint8_t { None, Deriving, Saving };
 
   void setBase(Base b) { base_ = b; }
   void setStatus(Status s);

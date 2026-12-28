@@ -75,29 +75,42 @@ struct Rig {
     settle();
     return last();
   }
-  void entropy() {
-    std::mt19937 r(99);
-    for (int i = 0; i < 20 && !rng.userReady(); i++) {
-      std::string s;
-      for (int k = 0; k < 40; k++) s += static_cast<char>('a' + r() % 26);
-      line(s);
-    }
+  // Sends several lines and returns what the last one printed.
+  std::string go(const std::vector<std::string>& all_lines) {
+    std::string s;
+    for (const auto& l : all_lines) s = line(l);
+    return s;
   }
-  void create(const std::string& pass) {
-    line("");
-    entropy();
-    line(pass);
-    line(pass);
+  // First run. An empty PIN means none.
+  void create(const std::string& pin) {
+    if (pin.empty()) line("2");
+    else go({"1", pin, pin});
     CHECK(session.unlocked());
   }
+  // From any unlocked screen back to the main menu.
+  void menu() {
+    for (int i = 0; i < 6; i++) line("cancel");
+    CHECK(session.unlocked() || app.demo());
+  }
+  // The number shown in front of a name, on the last screen printed.
+  static std::string numberOf(const std::string& screen, const std::string& name);
+  // Opens a vault by name, making it if needed.
+  std::string openVault(const std::string& name) {
+    menu();
+    const std::string n = numberOf(line("1"), name);
+    return n.empty() ? go({"n", name}) : line(n);
+  }
   std::string add(const std::string& label, const std::string& user, const std::string& pw,
-                  const std::string& tag = "", const std::string& note = "") {
-    line("add");
-    line(label);
-    line(user);
-    line(pw);
-    line(tag);
-    return line(note);
+                  const std::string& vault = "My passwords") {
+    openVault(vault);
+    return go({"a", label, user, "3", pw});
+  }
+  // Finds a password by searching, and opens it.
+  std::string find(const std::string& label) {
+    menu();
+    const std::string n = numberOf(go({"2", label}), label);
+    CHECK(!n.empty());
+    return line(n);
   }
 };
 
@@ -127,6 +140,16 @@ inline std::vector<std::string> lines(const std::string& s) {
   return v;
 }
 
+inline std::string Rig::numberOf(const std::string& screen, const std::string& name) {
+  for (const auto& l : lines(stripColor(screen))) {
+    const size_t space = l.find(' ');
+    if (space == std::string::npos || l.find_first_not_of("0123456789") != space) continue;
+    const std::string rest = l.substr(space + 1);
+    if (rest == name || rest.compare(0, name.size() + 2, name + " (") == 0) return l.substr(0, space);
+  }
+  return "";
+}
+
 const std::string kRigPass = "violet tractor onion 42";
 const std::string kRigNew = "seven quiet lamps humming";
 
@@ -135,9 +158,9 @@ inline std::vector<uint8_t> rigImage(int extra = 0) {
   FakeFlash f;
   auto r = std::make_unique<Rig>(f);
   r->create(kRigPass);
-  r->add("GitHub", "alice@example.com", "Hunter2-hunter2!", "dev", "work account");
-  r->add("bank", "alice", "  spaced pw ", "money");
-  r->add("Zoo \xF0\x9F\x90\x98", "", "p\xC3\xA4ss\xE2\x82\xAC", "", "");
+  r->add("GitHub", "alice@example.com", "Hunter2-hunter2!", "Work");
+  r->add("bank", "alice", "  spaced pw ", "Money");
+  r->add("Zoo \xF0\x9F\x90\x98", "", "p\xC3\xA4ss\xE2\x82\xAC");
   for (int i = 0; i < extra; i++) r->add("extra " + std::to_string(i), "u" + std::to_string(i), "x-pw-x");
   return f.mem;
 }

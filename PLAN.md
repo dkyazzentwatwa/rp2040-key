@@ -38,8 +38,8 @@ vault alone.
 | Ciphertext or decoded backup | 25,728 |
 | Entries (100) | about 24,900 |
 | Everything else that is static, core and USB included | about 15,000 |
-| **Static total** | **196,652 of 262,144** |
-| Left for the heap | 65,492 |
+| **Static total** | **195,404 of 262,144** |
+| Left for the heap | 66,740 |
 
 Secrets never go on the heap. The stack has its own 8 KiB. The deepest path,
 Argon2 inside an unlock, needs about 3.5 KiB by the compiler's own figures, plus
@@ -55,7 +55,7 @@ Flash slots and backups use the same bytes. Integers are little-endian.
 | 4 | 1 | version = 1 |
 | 5 | 1 | algorithm = 1 (Argon2id, XChaCha20-Poly1305) |
 | 6 | 1 | lanes = 1 |
-| 7 | 1 | flags = 0 |
+| 7 | 1 | flags: bit 0 = no PIN, the rest 0 |
 | 8 | 4 | Argon2 blocks (KiB), 8 to 128 |
 | 12 | 4 | Argon2 passes, 1 to 400 |
 | 16 | 16 | salt |
@@ -73,10 +73,21 @@ Flash slots and backups use the same bytes. Integers are little-endian.
 - Bounds are checked before any derivation, so no header can exceed the work area
   or run without limit.
 
-Plaintext: format (u16), entry count (u16), next id (u16), auto-lock minutes (u16),
-32-byte random seed, then per entry an id (u16) and five fields, each a length byte
-and its text. Zero padding to 1 KiB. The parser rejects anything out of place, even
+Plaintext, format 2: format (u16), entry count (u16), next id (u16), auto-lock minutes
+(u16), 32-byte random seed, 20 vault names (a length byte and text; empty means
+unused), then per entry an id (u16), a vault index (u8) and four fields: name, username,
+password, note. Zero padding to 1 KiB. The parser rejects anything out of place, even
 though the data is authenticated.
+
+Format 1, from version 1.0, had a tag per entry instead of vaults. It is still read:
+each tag becomes a vault, and entries without one go into "My passwords". The next save
+writes format 2, which version 1.0 can't read.
+
+**No PIN** means the key is derived from an empty passphrase, with the smallest Argon2
+settings, and the flag tells the device to try that on its own. This keeps one format
+and one code path. It gives no secrecy, and the screens and docs say so.
+
+In the code, `Vault` is the whole store, and what the user calls a vault is a group.
 
 ## Saving
 
@@ -108,18 +119,19 @@ the vault, and the board id (to make boards differ; not counted as entropy). Out
 is ChaCha20 with fast key erasure, and fresh hardware noise goes in before every
 request.
 
-First run needs 128 credited bits, from typing only: at most 1 bit per character,
-none for repeats and runs, at most 2 per distinct character, at most 24 per line,
-and nothing for a line already seen. Hardware noise is mixed in but never credited.
+Version 1.0 also made the user type random keys until 128 bits had been credited. That
+was dropped because it was the hardest part of the whole product. In its place, 4 KiB of
+hardware noise is hashed in at power-on and again before every new key. The quality of
+that noise is assumed, not measured. Whatever the user does type is still mixed in.
 
 ## Boot states
 
 | Flash contents | Behavior |
 |---|---|
 | Both slots erased | First run |
-| At least one complete slot | Locked |
-| ZeroVault data, no complete slot | "The vault can't be read": `restore` or `wipe` |
-| Anything else, such as MicroPython files | "The vault area is not empty": `restore` or `wipe` |
+| At least one complete slot | Locked, or opened at once if the no-PIN flag is set |
+| ZeroVault data, no complete slot | "Your saved passwords can't be read": restore or erase |
+| Anything else, such as MicroPython files | "This board has other data on it": restore or erase |
 
 ## Bootloader and RAM
 
@@ -137,6 +149,7 @@ and clearing those corrupts the output.
 
 ## Measured on a real board
 
+**These are from version 1.0.** Version 2.0 has not been measured on a board yet.
 RP2040-Zero, revision B2, 200 MHz, over USB to a Mac.
 
 | | |
@@ -153,33 +166,48 @@ unlocked with a USB bootloader request, and once after `lock` using a build with
 full wipe, which stands in for BOOT and RESET. Neither held the passphrase, the key, any
 entry, or typed bytes. Neither flash slot opened with the previous passphrase.
 
+## Screens
+
+`App` is a state machine in which every state is one menu or one question. `show()`
+prints a menu, `ask()` prints a question and remembers it, `refuse()` explains a problem
+and asks again, and `back()` holds the way back from every state.
+
+Phone apps send a whole line at once and show it themselves. PuTTY sends single keys and
+shows nothing. So what is typed is echoed only when a line has been left unfinished for
+30 ms, and never in a PIN or password.
+
+Colors are off by default: not every app understands the codes, and some print them.
+
 ## Differences from the original spec
 
-1. `restore` is also offered at first run and when storage is damaged. Otherwise a
-   replacement board would need a throwaway vault first.
-2. LED brightness, LED color order and terminal color are stored outside the vault
-   and saved when changed in `settings`, since the locked screen needs them. Light
-   modes are saved only by `lights save`. Auto-lock time is inside the vault, where
-   it can't be tampered with.
-3. Passphrases can't start or end with a space when created, and spaces around them
-   are ignored when unlocking, because phone keyboards add them. Stored passwords
-   are never trimmed.
-4. A passphrase can't begin with a word that works as a command while locked, such
-   as `lights` or `help`. It would run the command instead of unlocking.
-5. Commands and labels are echoed, so PuTTY and `screen` are usable. Passphrases and
-   passwords are not, not even as `*`.
-6. Control characters are rejected, and so are bidirectional overrides and zero-width
+Version 2.0 replaced the typed commands with menus, after a first try on a phone showed
+that version 1.0 was too complicated for beginners. The project owner chose simplicity
+over protection from people who can copy a chip's memory:
+
+1. The PIN is optional, and 4 characters are enough. It used to be at least 12.
+2. No random typing at first run (see Randomness).
+3. Opening a password shows it at once, without a separate `reveal` step.
+4. Auto-lock defaults to 5 minutes rather than 2.
+
+Other differences:
+
+5. Restoring is also offered at first run and when storage is damaged.
+6. LED brightness, LED color order and terminal color are stored outside the vault, since
+   the locked screen needs them. Auto-lock time is inside it.
+7. Spaces around a PIN are ignored, because phone keyboards add them. Stored passwords are
+   never trimmed.
+8. A PIN can't be one of the words that work at the PIN prompt, such as `help`. No name or
+   password can be `cancel`.
+9. Control characters are rejected, and so are bidirectional overrides and zero-width
    characters, which can disguise what is on screen.
-7. The 3-flash limit makes Morse slow: about 7 words a minute at full speed.
-8. The delay after wrong passphrases (1 s doubling to 64 s) resets when unplugged.
-   Storing it would wear the flash and wouldn't stop anyone who copies the flash.
-9. `cancel` can't be stored as a field value, and neither can a password that is
-   just `+`.
-10. The saved light mode doesn't include Morse text, which might be private. A saved
-    `morse` mode plays HELLO.
-11. Added `menu`, `lights speed` and `lights bright`.
-12. A failed save locks the device, so RAM and flash can't disagree. The last good
-    vault is still there.
+10. The 3-flash limit makes Morse slow: about 7 words a minute at full speed.
+11. The delay after a wrong PIN (1 s doubling to 64 s) resets when unplugged. Storing it
+    would wear the flash and wouldn't stop anyone who copies it.
+12. The demo can also be started from the settings and on a new board. It closes the real
+    vault first.
+13. A saved light doesn't include Morse text, which might be private. It plays HELLO.
+14. A failed save locks the device, so RAM and flash can't disagree. The last good
+    contents are still there.
 
 ## Adding a light mode
 

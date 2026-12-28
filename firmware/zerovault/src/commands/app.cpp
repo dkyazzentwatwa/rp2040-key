@@ -6,23 +6,27 @@
 #include "../vault/text.h"
 
 namespace zv {
+namespace {
+
+constexpr size_t kPushLines = 40;       // more than a phone screen
+constexpr uint32_t kEchoAfterMs = 30;   // see LineInput::showTyped()
+
+// Leaves the text as it is, so a password with spaces around it survives.
+bool isCancel(const char* s) {
+  s += strspn(s, " ");
+  for (const char* c = "cancel"; *c; c++, s++) {
+    if ((*s | 0x20) != *c) return false;
+  }
+  return s[strspn(s, " ")] == '\0';
+}
+
+}  // namespace
 
 char* trimSpaces(char* s) {
   while (*s == ' ') s++;
   size_t n = strlen(s);
   while (n && s[n - 1] == ' ') s[--n] = '\0';
   return s;
-}
-
-char* nextWord(char** rest) {
-  char* s = *rest;
-  while (*s == ' ') s++;
-  char* word = s;
-  while (*s && *s != ' ') s++;
-  if (*s) *s++ = '\0';
-  while (*s == ' ') s++;
-  *rest = s;
-  return word;
 }
 
 bool parseNumber(const char* s, uint32_t* out) {
@@ -36,70 +40,20 @@ bool parseNumber(const char* s, uint32_t* out) {
   return true;
 }
 
-const App::Command App::kCommands[] = {
-    {"list", 1, false, true, "list", "all entries, no passwords", &App::cmdList},
-    {"find", 2, false, true, "find <text>", "search label, user, tag", &App::cmdFind},
-    {"show", 3, false, true, "show <n>", "details, password hidden", &App::cmdShow},
-    {"reveal", 4, false, true, "reveal <n>", "print the password", &App::cmdReveal},
-    {"add", 5, false, true, "add", "new entry", &App::cmdAdd},
-    {"edit", 6, false, true, "edit <n>", "change an entry", &App::cmdEdit},
-    {"del", 7, false, true, "del <n>", "delete an entry", &App::cmdDel},
-    {"gen", 8, false, true, "gen [length]", "random password", &App::cmdGen},
-    {"phrase", 9, false, true, "phrase [words]", "random word phrase", &App::cmdPhrase},
-    {"passwd", 10, false, false, "passwd", "change the passphrase", &App::cmdPasswd},
-    {"backup", 11, false, false, "backup", "print encrypted backup", &App::cmdBackup},
-    {"restore", 12, false, false, "restore", "load a backup", &App::cmdRestore},
-    {"settings", 13, false, true, "settings", "auto-lock, color, LED", &App::cmdSettings},
-    {"lamp", 14, true, true, "lamp <color> [1-100]", "LED as a light", &App::cmdLamp},
-    {"lights", 15, true, true, "lights", "LED light modes", &App::cmdLights},
-    {"status", 16, false, true, "status", "entries, version, uptime", &App::cmdStatus},
-    {"lock", 17, false, true, "lock", "lock now", &App::cmdLock},
-    {"wipe", 18, true, false, "wipe", "erase everything", &App::cmdWipe},
-    {"menu", 0, false, true, "menu", "short numbered menu", &App::cmdMenu},
-    {"help", 0, true, true, "help", "this list", &App::cmdHelp},
-    {"about", 0, true, true, "about", "what this is", &App::cmdAbout},
-    {"color", 0, true, true, "color on|off", "terminal colors", &App::cmdColor},
-    {"demo", 0, true, false, "demo", "fake data, for videos", &App::cmdDemo},
-};
-const size_t App::kCommandCount = sizeof kCommands / sizeof kCommands[0];
-
-const App::Command* App::findCommand(const char* word) {
-  uint32_t n = 0;
-  const bool isNumber = parseNumber(word, &n) && n != 0;
-  for (size_t i = 0; i < kCommandCount; i++) {
-    if (isNumber ? kCommands[i].number == n : equalsFold(kCommands[i].name, word)) {
-      return &kCommands[i];
-    }
-  }
-  return nullptr;
-}
-
-bool App::looksLikeLockedCommand(const char* s) {
-  char word[12];
-  size_t n = 0;
-  while (*s == ' ') s++;
-  while (s[n] && s[n] != ' ') {
-    if (n + 1 >= sizeof word) return false;
-    word[n] = s[n];
-    n++;
-  }
-  word[n] = '\0';
-  const Command* c = findCommand(word);
-  uint32_t number;
-  const bool hit = c && c->whenLocked && !parseNumber(word, &number);
-  wipe(word, sizeof word);
-  return hit;
+App::Pick App::parsePick(const char* s) {
+  Pick p;
+  if (parseNumber(s, &p.number)) return p;
+  const char c = static_cast<char>(s[0] | 0x20);
+  if (s[0] && !s[1] && c >= 'a' && c <= 'z') p.letter = c;
+  return p;
 }
 
 // ---- Life cycle ------------------------------------------------------------
 
 void App::begin() {
-  prefs_ = prefsStore_.load();
-  term_.setColor(prefs_.color);
-  led_.setStatusBrightness(prefs_.ledBrightness);
+  applyPrefs();
   if (prefs_.lightsAtBoot && prefs_.lights.mode >= 0) led_.startLights(prefs_.lights);
   store_.scan();
-  bootMs_ = uptimeMark_ = hw_.millis();
   updateLed();
 }
 
@@ -110,7 +64,8 @@ void App::connected() {
   state_ = State::Locked;  // home() works out the real one
   term_.nl();
   banner();
-  goHome();
+  if (store_.state() == StoreState::Ready && store_.header().noPin) unlock();
+  else home();
 }
 
 void App::disconnected() {
@@ -127,20 +82,25 @@ void App::wipeSecrets() {
 void App::dropSecrets() {
   rng_.flushTyped();
   session_.lock();
-  demo_ = false;
+  if (demo_) {
+    demo_ = false;
+    applyPrefs();  // changes made in the demo end with it
+  }
   clearScratch();
+  wipe(search_, sizeof search_);
   input_.clear();  // not reset(): the LF of a CRLF may still be on its way
   term_.clear();
   job_ = Job::None;
-  mapCount_ = 0;
+  vaultCount_ = 0;
+  itemCount_ = 0;
+  group_ = -1;
+  itemId_ = 0;
   secretShown_ = false;
 }
 
 void App::clearScratch() {
   wipeObj(scratch_);
   session_.importDiscard();
-  pending_ = nullptr;
-  entryId_ = 0;
   pasteLen_ = 0;
   pasteStarted_ = pasteFinal_ = false;
 }
@@ -149,81 +109,173 @@ void App::lock(const char* why) {
   const bool shown = secretShown_;
   dropSecrets();  // also drops anything not yet sent
   state_ = State::Locked;
-  term_.nl();
-  if (shown) term_.nl(60);
+  term_.nl(shown ? kPushLines : 1);
   say(Ink::Warn, why);
-  goHome();
-}
-
-void App::banner() {
-  term_.line(Ink::Title, "=== ZeroVault ===");
-  term_.print("DIY password manager, v").line(kVersionText);
-}
-
-void App::goHome() {
-  clearScratch();
   home();
 }
 
+void App::banner() { title("ZeroVault"); }
+
+void App::title(const char* s) {
+  term_.nl().ink(Ink::Title, "== ").ink(Ink::Title, s).line(Ink::Title, " ==");
+}
+
+void App::ask(const char* question) {
+  prompt_ = question;
+  if (demo_) term_.ink(Ink::Warn, "[DEMO] ");
+  term_.ink(Ink::Prompt, question);
+}
+
+void App::refuse(const char* problem) {
+  led_.flashError();
+  say(Ink::Bad, problem);
+  askAgain();
+}
+
+// ---- Moving between screens ---------------------------------------------------
+
+void App::go(State s) {
+  if (secretShown_) {
+    secretShown_ = false;
+    term_.nl(kPushLines);
+  }
+  state_ = s;
+}
+
 void App::home() {
-  if (session_.unlocked() || demo_) {
-    state_ = State::Ready;
+  if (open()) {
+    show(State::Main);
+  } else if (store_.state() == StoreState::Ready) {
+    showLocked();
   } else {
-    switch (store_.state()) {
-      case StoreState::Ready: state_ = State::Locked; break;
-      case StoreState::Blank: state_ = State::Welcome; break;
-      default: state_ = State::Broken; break;
-    }
+    show(store_.state() == StoreState::Blank ? State::Welcome : State::Broken);
   }
   updateLed();
-  switch (state_) {
-    case State::Ready: ready(); break;
+}
+
+void App::show(State s) {
+  go(s);
+  switch (s) {
     case State::Welcome: showWelcome(); break;
     case State::Broken: showBroken(); break;
-    default:
-      say(Ink::Dim, "'help' lists commands.");
-      prompt("Passphrase: ");
+    case State::Main: showMain(); break;
+    case State::Vaults: showVaults(); break;
+    case State::Items: showItems(); break;
+    case State::Item: showItem(); break;
+    case State::EditItem: showEditItem(); break;
+    case State::PickVault: showPickVault(); break;
+    case State::HowPassword: showHowPassword(); break;
+    case State::Generate:
+    case State::Generated: showGenerate(); break;
+    case State::Backup: showBackup(); break;
+    case State::Settings: showSettings(); break;
+    case State::Lights: showLights(); break;
+    default: home(); break;
   }
 }
 
-void App::ready() {
-  state_ = State::Ready;
-  prompt("vault> ");
+void App::back() {
+  switch (state_) {
+    case State::Items: show(group_ < 0 ? State::Main : State::Vaults); break;
+    case State::Item: show(State::Items); break;
+    case State::EditItem:
+    case State::DeleteItem: show(State::Item); break;
+    case State::PickVault: show(fromGenerator_ ? State::Generate : State::EditItem); break;
+    case State::HowPassword:
+    case State::ItemField:
+    case State::ItemPassword:
+      show(itemId_ ? State::EditItem : fromGenerator_ ? State::Generate : State::Items);
+      break;
+    case State::Generated: show(State::Generate); break;
+    case State::VaultName: show(renaming_ ? State::Items : State::Vaults); break;
+    case State::DeleteVault: show(State::Items); break;
+    case State::OldPin:
+    case State::SettingValue: show(State::Settings); break;
+    case State::NewPin:
+    case State::AgainPin:
+    case State::EraseConfirm:
+      clearScratch();
+      if (open()) show(State::Settings);
+      else home();
+      break;
+    case State::RestorePaste:
+    case State::RestoreDrain:
+    case State::RestorePin:
+    case State::RestoreConfirm:
+      clearScratch();
+      if (open()) show(State::Backup);
+      else home();
+      break;
+    case State::LightValue: show(State::Lights); break;
+    default: home(); break;  // Vaults, Search, Settings and the rest
+  }
 }
 
-void App::prompt(const char* s) {
-  if (demo_) term_.ink(Ink::Warn, "[DEMO] ");
-  term_.ink(Ink::Prompt, s);
+void App::showMain() {
+  clearScratch();
+  title("Main menu");
+  term_.line("1 My vaults");
+  term_.line("2 Search");
+  term_.line("3 Make a password");
+  term_.line("4 Backup");
+  term_.line("5 Lights");
+  term_.line("6 Settings");
+  if (demo_) term_.line("7 Leave the demo");
+  else if (session_.hasPin()) term_.line("7 Lock");
+  ask("Type a number: ");
 }
+
+void App::onMain(Pick p) {
+  switch (p.number) {
+    case 1: show(State::Vaults); return;
+    case 2:
+      go(State::SearchFor);
+      ask("Search for: ");
+      return;
+    case 3: show(State::Generate); return;
+    case 4: show(State::Backup); return;
+    case 5: show(State::Lights); return;
+    case 6: show(State::Settings); return;
+    case 7:
+      if (demo_ || session_.hasPin()) {
+        lock(demo_ ? "You left the demo." : "Locked.");
+        return;
+      }
+      break;
+    default: break;
+  }
+  refuse("Please type one of the numbers above.");
+}
+
+// ---- Timers and slow work --------------------------------------------------------
 
 void App::updateLed() {
-  led_.setStatus(state_ == State::Entropy ? LedEngine::Status::Entropy : LedEngine::Status::None);
-  led_.setBase(session_.unlocked() || demo_ ? LedEngine::Base::Unlocked : LedEngine::Base::Locked);
+  led_.setBase(open() ? LedEngine::Base::Unlocked : LedEngine::Base::Locked);
 }
 
-bool App::isIdleHome() const { return state_ == State::Locked || state_ == State::Ready; }
-
 bool App::holdsSecrets() const {
-  // Setup and restore steps hold a passphrase even though nothing is unlocked.
-  return session_.unlocked() || demo_ ||
-         !(state_ == State::Locked || state_ == State::Welcome || state_ == State::Broken ||
-           state_ == State::Offline);
+  if (open()) return true;
+  switch (state_) {  // setup and restore hold a PIN while nothing is unlocked
+    case State::NewPin:
+    case State::AgainPin:
+    case State::RestorePaste:
+    case State::RestoreDrain:
+    case State::RestorePin:
+    case State::RestoreConfirm: return true;
+    default: return job_ != Job::None;
+  }
 }
 
 bool App::saveVault() {
-  if (demo_) return true;  // demo mode never touches flash
+  if (demo_) return true;  // the demo never touches flash
   if (session_.save()) return true;
   led_.flashError();
-  lock("Save failed, so nothing was changed.");
+  lock("Saving failed. Nothing was changed.");
   return false;
 }
 
 void App::step(Output& out) {
   const uint32_t now = hw_.millis();
-  while (now - uptimeMark_ >= 1000) {
-    uptimeMark_ += 1000;
-    uptimeS_++;
-  }
   // Forget old failures' timestamps so a rolled-over clock can't revive them.
   if (wrongCount_ && now - wrongAt_ > kMaxDelaySeconds * 1000) wrongAt_ = now - kMaxDelaySeconds * 1000;
   if (state_ == State::Offline) return;
@@ -231,12 +283,14 @@ void App::step(Output& out) {
   // Applies to queued work too: a terminal that stops reading must not keep
   // the vault open.
   if (holdsSecrets()) {
-    const uint32_t minutes =
-        session_.unlocked() || demo_ ? session_.vault().autoLockMinutes : kAutoLockDefault;
-    if (now - lastActivity_ >= minutes * 60000) lock("Locked: no activity.");
+    const uint32_t minutes = open() ? session_.vault().autoLockMinutes : kAutoLockDefault;
+    if (now - lastActivity_ >= minutes * 60000) lock("Locked: nobody typed for a while.");
   }
-  if (state_ == State::RestoreDrain && now - lastActivity_ >= 2000) goHome();
+  if (state_ == State::RestoreDrain && now - lastActivity_ >= 2000) back();
   if (state_ == State::BackupOut) streamBackup();
+  if (input_.hasUnshown() && echoMode() == Echo::Full && now - lastActivity_ >= kEchoAfterMs) {
+    input_.showTyped(term_);
+  }
   announceShow();
   term_.pump(out);
   if (job_ != Job::None && term_.idle()) runJob();
@@ -264,14 +318,12 @@ Echo App::echoMode() const {
   switch (state_) {
     case State::RestorePaste:
     case State::RestoreDrain: return Echo::None;
-    case State::Entropy:
-    case State::NewPass:
-    case State::ConfirmPass:
-    case State::Locked:  // may be a command, but may be the passphrase
-    case State::OldPass:
-    case State::RestorePass: return Echo::Newline;
-    case State::EntryField:
-      return static_cast<Field>(field_) == Field::Password ? Echo::Newline : Echo::Full;
+    case State::Locked:
+    case State::NewPin:
+    case State::AgainPin:
+    case State::OldPin:
+    case State::RestorePin:
+    case State::ItemPassword: return Echo::Newline;
     default: return Echo::Full;
   }
 }
@@ -289,114 +341,98 @@ void App::feed(uint8_t b) {
     case LineEvent::Interrupt:
       input_.clear();
       term_.nl();
-      char cancel[] = "cancel";
-      route(cancel, 6);
+      back();
       break;
   }
   input_.clear();
 }
 
-void App::refuse(const char* s) {
-  led_.flashError();
-  say(Ink::Bad, s);
-}
-
 void App::handleLine() {
-  const bool hidden = echoMode() != Echo::Full;
-  // Pasted data and random typing have their own rules.
-  const bool raw = state_ == State::RestorePaste || state_ == State::RestoreDrain || state_ == State::Entropy;
-  if (!raw) {
-    const char* problem = nullptr;
+  // Pasted data has its own rules.
+  if (state_ != State::RestorePaste && state_ != State::RestoreDrain) {
     if (input_.tooLong()) {
-      problem = "That line is too long. Try again.";
-    } else if (input_.hasControl()) {
-      problem = "That had characters I can't use.";
-    } else if (hidden && input_.hasEscape()) {
-      problem = "Special keys were pressed. Try again.";
+      refuse("That is too long.");
+      return;
     }
-    if (problem) {
-      refuse(problem);
-      prompt("Try again, or 'cancel': ");
+    if (input_.hasControl()) {
+      refuse("That had characters I can't use.");
+      return;
+    }
+    if (input_.hasEscape() && echoMode() != Echo::Full) {
+      refuse("Special keys were pressed. Try again.");
       return;
     }
   }
-  route(input_.text(), input_.length());
+  route(input_.text());
 }
 
-void App::route(char* s, size_t n) {
-  // `cancel` leaves any flow. Lines at the home prompts pass through.
-  char trimmed[8] = {};
-  if (n < 16) {
-    const char* p = s;
-    while (*p == ' ') p++;
-    size_t len = strlen(p);
-    while (len && p[len - 1] == ' ') len--;
-    if (len == 6) memcpy(trimmed, p, 6);
+void App::route(char* raw) {
+  if (state_ == State::RestorePaste || state_ == State::RestoreDrain) {
+    char* t = trimSpaces(raw);
+    if (equalsFold(t, "cancel")) back();
+    else if (state_ == State::RestorePaste) onPaste(t);
+    else onDrain(t);
+    return;
   }
-  const bool cancel = equalsFold(trimmed, "cancel");
-  wipe(trimmed, sizeof trimmed);
-  if (cancel) {
-    if (state_ == State::Hide) hideSecret();
-    const bool home = isIdleHome() || state_ == State::Welcome || state_ == State::Broken;
-    say(Ink::Dim, home ? "Nothing to cancel." : "Cancelled. Nothing was saved.");
-    goHome();
+  // A stored password may start or end with spaces; everything else is trimmed.
+  if (state_ == State::ItemPassword && !isCancel(raw)) {
+    onItemPassword(raw, input_.length());
+    return;
+  }
+  const char* s = trimSpaces(raw);
+  const Pick p = parsePick(s);
+  if (equalsFold(s, "cancel") || (isMenu(state_) && strcmp(s, "0") == 0)) {
+    back();
+    return;
+  }
+  if (isMenu(state_) && !*s) {
+    if (secretShown_) back();
+    else show(state_);
     return;
   }
   switch (state_) {
     case State::Offline:
-    case State::BackupOut: break;
-    case State::Welcome: onWelcome(trimSpaces(s)); break;
-    case State::Broken: onBroken(trimSpaces(s)); break;
-    case State::Entropy: onEntropy(s, n); break;
-    case State::NewPass: onNewPass(s, n); break;
-    case State::ReviewPhrase: onReviewPhrase(trimSpaces(s)); break;
-    case State::ConfirmPass: onConfirmPass(s, n); break;
-    case State::Locked: onLocked(s, n); break;
-    case State::Ready:
-      if (*trimSpaces(s)) runCommand(trimSpaces(s));
-      else ready();
-      break;
-    case State::ListMore: onListMore(s, n); break;
-    case State::Hide: onHide(s, n); break;
-    case State::AskArg: onAskArg(trimSpaces(s)); break;
-    case State::EntryField: onEntryField(s, n); break;
-    case State::EntryGen: onEntryGen(s); break;
-    case State::DelConfirm: onDelConfirm(trimSpaces(s)); break;
-    case State::OldPass: onOldPass(s, n); break;
-    case State::RestorePaste: onPaste(s, n); break;
-    case State::RestoreDrain: onDrain(s); break;
-    case State::RestorePass: onRestorePass(s, n); break;
-    case State::RestoreConfirm: onRestoreConfirm(trimSpaces(s)); break;
-    case State::Settings: onSettings(s, n); break;
-    case State::SettingValue: onSettingValue(trimSpaces(s)); break;
-    case State::WipeConfirm: onWipeConfirm(trimSpaces(s)); break;
+    case State::BackupOut:
+    case State::ItemPassword:
+    case State::RestorePaste:
+    case State::RestoreDrain: break;
+    case State::Welcome: onWelcome(p, s); break;
+    case State::Broken: onBroken(p, s); break;
+    case State::Main: onMain(p); break;
+    case State::Vaults: onVaults(p); break;
+    case State::Items: onItems(p); break;
+    case State::Item: onItem(p); break;
+    case State::EditItem: onEditItem(p); break;
+    case State::PickVault: onPickVault(p); break;
+    case State::HowPassword: onHowPassword(p); break;
+    case State::Generate: onGenerate(p); break;
+    case State::Generated: onGenerated(p); break;
+    case State::Backup: onBackup(p); break;
+    case State::Settings: onSettings(p); break;
+    case State::Lights: onLights(p); break;
+    case State::Locked: onLocked(s); break;
+    case State::NewPin: onNewPin(s); break;
+    case State::AgainPin: onAgainPin(s); break;
+    case State::OldPin: onOldPin(s); break;
+    case State::EraseConfirm: onErase(s); break;
+    case State::VaultName: onVaultName(s); break;
+    case State::SearchFor: onSearch(s); break;
+    case State::ItemField: onItemField(s); break;
+    case State::DeleteItem: onDeleteItem(s); break;
+    case State::DeleteVault: onDeleteVault(s); break;
+    case State::RestorePin: onRestorePin(s); break;
+    case State::RestoreConfirm: onRestoreConfirm(s); break;
+    case State::SettingValue: onSettingValue(s); break;
+    case State::LightValue: onLightValue(s); break;
   }
 }
 
-bool App::runCommand(char* s) {
-  char* args = s;
-  const char* word = nextWord(&args);
-  const Command* c = findCommand(word);
-  const bool open = session_.unlocked() || demo_;
-  if (!c) {
-    refuse("I don't know that command.");
-    term_.line("Type 'menu' or 'help'.");
-    home();
-    return false;
-  }
-  if (demo_ && !c->inDemo) {
-    refuse("Not available in demo mode.");
-    term_.line("Type 'lock' to leave the demo.");
-    ready();
-    return false;
-  }
-  if (!open && !c->whenLocked) {
-    refuse("Unlock first.");
-    home();
-    return false;
-  }
-  (this->*c->run)(args);
-  return true;
+// For questions that need a full "yes". Anything else means no.
+bool App::confirmed(const char* s, const char* otherwise) {
+  if (equalsFold(s, "yes")) return true;
+  term_.line(otherwise);
+  back();
+  return false;
 }
 
 }  // namespace zv

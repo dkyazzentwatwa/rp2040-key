@@ -14,12 +14,36 @@ constexpr char kEnd[] = "-----END ZEROVAULT BACKUP V1-----";
 
 }  // namespace
 
-void App::cmdBackup(char*) {
-  term_.nl().line("Encrypted with your passphrase. Copy");
-  term_.line("everything, BEGIN and END included.").nl();
-  term_.line(kBegin);
+void App::showBackup() {
+  clearScratch();
+  title("Backup");
+  term_.line("1 Make a backup");
+  term_.line("2 Restore a backup");
+  term_.line("0 Back");
+  ask("Type a number: ");
+}
+
+void App::onBackup(Pick p) {
+  if (demo_ && p.number) refuse("That is switched off in the demo.");
+  else if (p.number == 1) startBackup();
+  else if (p.number == 2) askPaste();
+  else refuse("Please type 1, 2 or 0.");
+}
+
+void App::startBackup() {
+  term_.nl();
+  if (session_.hasPin()) {
+    term_.line("Copy everything from BEGIN to END and");
+    term_.line("keep it somewhere safe. It opens with");
+    term_.line("the PIN or password you use now.");
+  } else {
+    say(Ink::Warn, "Careful: you have no PIN, so anyone who");
+    say(Ink::Warn, "gets this text can open it. Copy all of");
+    say(Ink::Warn, "it, from BEGIN to END.");
+  }
+  term_.nl().line(kBegin);
   streamAt_ = 0;
-  state_ = State::BackupOut;
+  go(State::BackupOut);
 }
 
 void App::streamBackup() {
@@ -34,39 +58,33 @@ void App::streamBackup() {
   }
   if (streamAt_ < n) return;
   term_.line(kEnd).nl();
-  say(Ink::Good, "Backup printed.");
-  term_.line("It opens only with the passphrase you");
-  term_.line("use now, even if you change it later.");
-  ready();
+  say(Ink::Good, "That's your backup.");
+  show(State::Main);
 }
 
-void App::cmdRestore(char*) { askEntropy(Goal::Restore); }
-
 void App::askPaste() {
-  goal_ = Goal::Restore;
+  go(State::RestorePaste);
   clearScratch();
-  state_ = State::RestorePaste;
-  updateLed();
-  term_.nl().line(Ink::Title, "Restore a backup");
-  term_.line("Paste all of it, from the BEGIN line to");
-  term_.line("the END line. 'cancel' to stop.");
+  title("Restore a backup");
+  term_.line("Paste the whole backup and send it,");
+  term_.line("from BEGIN to END. Or type 'cancel'.");
 }
 
 void App::pasteFailed(const char* why) {
-  refuse(why);
+  led_.flashError();
+  say(Ink::Bad, why);
   term_.line("Nothing was changed.");
   session_.importDiscard();
   // The rest of the paste is still arriving. Without this it would be taken
-  // for commands.
+  // for menu choices.
   state_ = State::RestoreDrain;
 }
 
 void App::onDrain(const char* s) {
-  if (strstr(s, "END ZEROVAULT")) goHome();
+  if (strstr(s, "END ZEROVAULT")) back();
 }
 
-void App::onPaste(char* s, size_t) {
-  const char* t = trimSpaces(s);
+void App::onPaste(char* t) {
   const size_t n = strlen(t);
   if (input_.tooLong() || input_.hasControl() || input_.hasEscape()) {
     pasteFailed("A line had characters I can't use.");
@@ -85,17 +103,22 @@ void App::onPaste(char* s, size_t) {
   }
   if (strcmp(t, kEnd) == 0) {
     const BlobStatus status = session_.importCheck(pasteLen_);
-    if (status == BlobStatus::Ok) {
-      state_ = State::RestorePass;
-      term_.line("Backup received and complete.");
-      if (!session_.unlocked()) say(Ink::Warn, kEchoTip);
-      prompt("Backup's passphrase (hidden): ");
+    if (status != BlobStatus::Ok) {
+      led_.flashError();
+      say(Ink::Bad, status == BlobStatus::Unsupported ? "This backup version isn't supported."
+                                                      : "The backup is incomplete or damaged.");
+      term_.line("Nothing was changed. Copy it again.");
+      back();
       return;
     }
-    refuse(status == BlobStatus::Unsupported ? "This backup version isn't supported."
-                                             : "The backup is incomplete or damaged.");
-    term_.line("Nothing was changed. Copy it again.");
-    goHome();
+    term_.line("Got the whole backup.");
+    go(State::RestorePin);
+    if (session_.importNeedsPin()) {
+      ask("PIN of the backup: ");
+    } else {
+      job_ = Job::ImportOpen;
+      term_.line("Checking...");
+    }
     return;
   }
   uint8_t bytes[kB64LineBytes];
@@ -114,69 +137,59 @@ void App::onPaste(char* s, size_t) {
   pasteFinal_ = final;
 }
 
-void App::onRestorePass(char* s, size_t) {
-  const char* t = trimSpaces(s);
-  const size_t len = strlen(t);
-  if (delayed() || len == 0 || len > kPassphraseMax) {
-    if (len > kPassphraseMax) refuse("Too long: 128 characters at most.");
-    prompt("Backup's passphrase (hidden): ");
+void App::onRestorePin(const char* s) {
+  if (delayed()) {
+    askAgain();
     return;
   }
-  memcpy(scratch_.pass, t, len + 1);
-  scratch_.passLen = len;
+  if (!takePin(s)) {
+    refuse(*s ? "That is too long." : "Type the PIN, or 'cancel'.");
+    return;
+  }
   job_ = Job::ImportOpen;
   term_.line("Checking...");
 }
 
 void App::jobImportOpen() {
-  const OpenResult r = session_.importOpen(scratch_.pass, scratch_.passLen, &importCount_);
-  if (r == OpenResult::WrongPassphrase) {
-    wrongPassphrase();
-    prompt("Backup's passphrase (hidden): ");
+  const OpenResult r = session_.importOpen(scratch_.pin, scratch_.pinLen, &importCount_);
+  if (r == OpenResult::WrongPassphrase && session_.importNeedsPin()) {
+    wrongPin();
     return;
   }
-  if (r != OpenResult::Ok || looksLikeLockedCommand(scratch_.pass)) {
-    refuse("The backup's contents are not valid.");
+  // A PIN that is also a command could never be typed at the locked screen.
+  if (r != OpenResult::Ok || isLockedWord(scratch_.pin)) {
+    led_.flashError();
+    say(Ink::Bad, "The backup's contents are not valid.");
     term_.line("Nothing was changed.");
-    goHome();
+    back();
     return;
   }
   wrongCount_ = 0;
-  state_ = State::RestoreConfirm;
-  term_.nl().print("The backup opened: ").num(importCount_).line(importCount_ == 1 ? " entry." : " entries.");
-  if (session_.unlocked()) {
-    term_.ink(Ink::Warn, "It replaces your ").num(session_.vault().count).line(" current entries.");
-  } else if (store_.state() != StoreState::Blank) {
-    say(Ink::Warn, "It replaces what is stored here.");
+  go(State::RestoreConfirm);
+  term_.print("It has ").num(importCount_).line(importCount_ == 1 ? " password." : " passwords.");
+  if (store_.state() != StoreState::Blank) {
+    say(Ink::Warn, "It replaces everything saved here now.");
   }
-  term_.line("Its passphrase becomes the passphrase");
-  term_.line("for this device.");
-  prompt("Type RESTORE to go ahead: ");
+  term_.line(session_.importNeedsPin() ? "Its PIN becomes your PIN." : "It has no PIN, so you won't have one.");
+  ask("Type YES to restore it: ");
 }
 
 void App::onRestoreConfirm(const char* s) {
-  if (strcmp(s, "RESTORE") != 0) {
-    term_.line("Not restored. Nothing was changed.");
-    goHome();
-    return;
-  }
+  if (!confirmed(s, "Nothing was changed.")) return;
   job_ = Job::ImportCommit;
   term_.line("Restoring. Keep it plugged in.");
 }
 
 void App::jobImportCommit() {
-  if (!session_.importCommit(scratch_.pass, scratch_.passLen)) {
+  if (!session_.importCommit(scratch_.pin, scratch_.pinLen)) {
     led_.flashError();
     store_.scan();
-    lock("Restore failed: flash write error.");
+    lock("Restoring failed while saving.");
     return;
   }
-  clearScratch();
-  buildMap(nullptr);
-  updateLed();
   term_.ink(Ink::Good, "Restored ").num(session_.vault().count).line(
-      session_.vault().count == 1 ? " entry." : " entries.");
-  cmdMenu(nullptr);
+      session_.vault().count == 1 ? " password." : " passwords.");
+  show(State::Main);
 }
 
 }  // namespace zv

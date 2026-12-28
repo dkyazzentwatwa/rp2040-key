@@ -1,4 +1,4 @@
-// First run, unlocking, passphrases, wipe and demo.
+// First run, the PIN, unlocking, erasing and the demo.
 #include <string.h>
 
 #include "../crypto/crypto.h"
@@ -6,212 +6,142 @@
 #include "app.h"
 
 namespace zv {
+namespace {
+
+// Typed at the PIN prompt, these do something else.
+constexpr const char* kLockedWords[] = {"help", "demo", "lights", "about", "erase", "cancel"};
+
+}  // namespace
 
 // ---- First run ---------------------------------------------------------------
 
 void App::showWelcome() {
-  term_.nl();
-  term_.line("New device: no vault here yet.").nl();
-  say(Ink::Warn, "Please read:");
-  term_.line("- This is a DIY project, not audited.");
-  term_.line("- Someone who takes the board can copy");
-  term_.line("  the vault and guess passphrases.");
-  term_.line("- Keep a backup. Don't make this the");
-  term_.line("  only copy of important passwords.").nl();
-  prompt("Enter = start, or type 'restore': ");
+  clearScratch();
+  term_.nl().line("Welcome! Let's set it up.");
+  term_.line("Protect it with a PIN or password?").nl();
+  term_.line("1 Yes, choose a PIN or password");
+  term_.line("2 No, open it without asking");
+  term_.line("3 Restore a backup");
+  term_.line("4 Just show me the demo");
+  ask("Type a number: ");
 }
 
-void App::onWelcome(char* s) {
-  if (!*s) {
-    askEntropy(Goal::Create);
-  } else if (equalsFold(s, "restore")) {
-    askEntropy(Goal::Restore);
-  } else if (looksLikeLockedCommand(s) && !equalsFold(s, "demo")) {
-    runCommand(s);
-  } else {
-    refuse("Press Enter, or type 'restore'.");
-    prompt("> ");
+void App::onWelcome(Pick p, const char* s) {
+  switch (p.number) {
+    case 1: askNewPin(Goal::Create); return;
+    case 2:
+      clearScratch();
+      job_ = Job::Create;
+      term_.line("Setting up. Keep it plugged in.");
+      return;
+    case 3: askPaste(); return;
+    case 4: startDemo(); return;
+    default: break;
   }
+  if (!runLockedWord(s)) refuse("Please type 1, 2, 3 or 4.");
 }
 
 void App::showBroken() {
+  clearScratch();
   term_.nl();
   if (store_.state() == StoreState::Damaged) {
-    say(Ink::Bad, "The vault can't be read.");
-    term_.line("Both copies are damaged, or were made");
-    term_.line("by a newer version of ZeroVault.");
+    say(Ink::Bad, "Your saved passwords can't be read.");
+    term_.line("They are damaged, or were saved by a");
+    term_.line("newer version of ZeroVault.");
   } else {
-    say(Ink::Warn, "The vault area is not empty.");
-    term_.line("It holds data from other firmware, or");
-    term_.line("a wipe that was cut short.");
+    say(Ink::Warn, "This board has other data on it.");
+    term_.line("It may be from other software. I won't");
+    term_.line("write over it unless you say so.");
   }
-  term_.line("I won't write over it by myself.").nl();
-  term_.line("restore  load a backup, replacing it");
-  term_.line("wipe     erase it and start fresh").nl();
-  prompt("> ");
+  term_.nl().line("1 Erase it and start fresh");
+  term_.line("2 Restore a backup");
+  ask("Type a number: ");
 }
 
-void App::onBroken(char* s) {
+void App::onBroken(Pick p, const char* s) {
+  if (p.number == 1) askErase();
+  else if (p.number == 2) askPaste();
+  else if (!runLockedWord(s)) refuse("Please type 1 or 2.");
+}
+
+// ---- The locked screen ------------------------------------------------------------
+
+void App::showLocked() {
+  go(State::Locked);
+  clearScratch();
+  if (store_.header().noPin) {
+    ask("Press Enter to open: ");
+    return;
+  }
+  term_.line("Type your PIN, or 'help'.");
+  ask("PIN or password: ");
+}
+
+bool App::isLockedWord(const char* s) {
+  for (const char* w : kLockedWords) {
+    if (equalsFold(s, w)) return true;
+  }
+  return false;
+}
+
+bool App::runLockedWord(const char* s) {
+  if (equalsFold(s, "help")) {
+    term_.nl().line("Type your PIN or password to open it.");
+    term_.line("Or type one of these words:").nl();
+    term_.line("demo    try it with fake passwords");
+    term_.line("lights  play with the light");
+    term_.line("about   what this is");
+    term_.line("erase   forgot your PIN? Start over").nl();
+    askAgain();
+  } else if (equalsFold(s, "demo")) {
+    startDemo();
+  } else if (equalsFold(s, "lights")) {
+    show(State::Lights);
+  } else if (equalsFold(s, "about")) {
+    about();
+    askAgain();
+  } else if (equalsFold(s, "erase")) {
+    askErase();
+  } else {
+    return false;
+  }
+  return true;
+}
+
+void App::onLocked(const char* s) {
+  if (runLockedWord(s)) return;
+  if (store_.header().noPin) {
+    unlock();
+    return;
+  }
   if (!*s) {
     banner();
     home();
-  } else if (equalsFold(s, "restore")) {
-    askEntropy(Goal::Restore);
-  } else if (looksLikeLockedCommand(s) && !equalsFold(s, "demo")) {
-    runCommand(s);
-  } else {
-    refuse("Type 'restore' or 'wipe'.");
-    prompt("> ");
-  }
-}
-
-void App::askEntropy(Goal g) {
-  goal_ = g;
-  if (rng_.userReady()) {
-    if (g == Goal::Restore) askPaste();
-    else askNewPass();
     return;
   }
-  state_ = State::Entropy;
-  updateLed();
-  term_.nl();
-  say(Ink::Title, "Collecting randomness");
-  term_.line("Mash random keys, then send the line.");
-  term_.line("Repeat with different keys each time");
-  term_.line("until the bar is full.");
-  progressBar();
-}
-
-void App::progressBar() {
-  const uint32_t bits = rng_.creditedBits();
-  term_.print("[");
-  for (uint32_t i = 0; i < 16; i++) term_.print(i * 8 < bits ? "#" : "-");
-  term_.print("] ").num(bits * 100 / kEntropyTargetBits).line("%");
-  if (!rng_.userReady()) prompt("Random keys: ");
-}
-
-void App::onEntropy(const char* s, size_t n) {
-  const uint32_t got = rng_.creditLine(s, n);
-  if (got < 4) term_.line("Too simple or repeated. Mix it up.");
-  progressBar();
-  if (!rng_.userReady()) return;
-  say(Ink::Good, "Randomness collected.");
-  if (goal_ == Goal::Restore) askPaste();
-  else askNewPass();
-}
-
-// ---- Choosing a passphrase -----------------------------------------------------
-
-void App::askNewPass() {
-  state_ = State::NewPass;
-  updateLed();
-  term_.nl();
-  say(Ink::Title, goal_ == Goal::Create ? "Create your master passphrase" : "New master passphrase");
-  term_.line("At least 12 characters. Five or more");
-  term_.line("random words work well. Upper and lower");
-  term_.line("case matter.").nl();
-  say(Ink::Warn, "If you forget it, nothing can recover");
-  say(Ink::Warn, "the vault. There is no reset.").nl();
-  say(Ink::Warn, kEchoTip).nl();
-  term_.line("Type 'generate' and I'll make one.");
-  prompt("New passphrase (hidden): ");
-}
-
-void App::onNewPass(char* s, size_t n) {
-  // Phone keyboards like to add a space after a word.
-  if (n < 12 && (strncmp(s, "generate", 8) == 0 || strncmp(s, "Generate", 8) == 0) && !s[8 + strspn(s + 8, " ")]) {
-    offerPhrase();
+  if (delayed()) {
+    askAgain();
     return;
   }
-  const char* problem = nullptr;
-  size_t distinct = 0;
-  for (size_t i = 0; i < n; i++) distinct += memchr(s, s[i], i) == nullptr;
-  if (n == 0) problem = "Type a passphrase, or 'generate'.";
-  else if (n > kPassphraseMax) problem = "Too long: 128 characters at most.";
-  else if (s[0] == ' ' || s[n - 1] == ' ') problem = "It can't start or end with a space.";
-  else if (countChars(s, n) < kPassphraseMin) problem = "Too short: use 12 or more characters.";
-  else if (distinct < 5) problem = "Too repetitive. Try random words.";
-  else if (looksLikeLockedCommand(s)) problem = "It can't start with a command word.";
-  if (problem) {
-    refuse(problem);
-    prompt("New passphrase (hidden): ");
+  if (!takePin(s)) {
+    wrongPin();
     return;
   }
-  memcpy(scratch_.pass, s, n);
-  scratch_.pass[n] = '\0';
-  scratch_.passLen = n;
-  state_ = State::ConfirmPass;
-  prompt("Type it again (hidden): ");
+  unlock();
 }
 
-void App::offerPhrase() {
-  do {
-    scratch_.passLen = generatePhrase(rng_, 6, scratch_.pass);
-  } while (looksLikeLockedCommand(scratch_.pass));
-  state_ = State::ReviewPhrase;
-  secretShown_ = true;
-  term_.nl().line("Write this down somewhere safe:").nl();
-  term_.line(scratch_.pass).nl();
-  term_.line("Enter = use it, 'again' = another one,");
-  term_.line("'own' = type your own instead.");
-  prompt("> ");
+void App::unlock() {
+  job_ = Job::Unlock;
+  term_.line("Opening...");
 }
 
-void App::onReviewPhrase(const char* s) {
-  if (equalsFold(s, "again")) {
-    offerPhrase();
-  } else if (equalsFold(s, "own")) {
-    hideSecret();
-    wipe(scratch_.pass, sizeof scratch_.pass);
-    askNewPass();
-  } else if (!*s) {
-    hideSecret();
-    state_ = State::ConfirmPass;
-    term_.line("Now type it, to be sure you have it.");
-    prompt("Passphrase (hidden): ");
-  } else {
-    refuse("Press Enter, or type 'again' or 'own'.");
-    prompt("> ");
-  }
+bool App::takePin(const char* s) {
+  const size_t n = strlen(s);
+  if (n == 0 || n > kPinMax) return false;
+  memcpy(scratch_.pin, s, n + 1);
+  scratch_.pinLen = n;
+  return true;
 }
-
-void App::onConfirmPass(char* s, size_t n) {
-  // A trailing space from a phone keyboard is not a mismatch.
-  (void)n;
-  const char* t = trimSpaces(s);
-  if (strcmp(t, scratch_.pass) != 0) {
-    refuse("They don't match. Let's start over.");
-    wipe(scratch_.pass, sizeof scratch_.pass);
-    state_ = State::NewPass;
-    prompt("New passphrase (hidden): ");
-    return;
-  }
-  if (goal_ == Goal::Create) {
-    job_ = Job::Create;
-    term_.line("Creating the vault. Keep it plugged in.");
-  } else {
-    job_ = Job::Change;
-    term_.line("Re-encrypting. Keep it plugged in.");
-  }
-}
-
-void App::jobCreate() {
-  if (!session_.create(scratch_.pass, scratch_.passLen)) {
-    led_.flashError();
-    store_.scan();
-    say(Ink::Bad, "Couldn't write the vault to flash.");
-    goHome();
-    return;
-  }
-  clearScratch();
-  buildMap(nullptr);
-  updateLed();
-  say(Ink::Good, "Vault created and unlocked.");
-  term_.line("Type 'add' for your first entry.");
-  cmdMenu(nullptr);
-}
-
-// ---- Unlocking -------------------------------------------------------------------
 
 bool App::delayed() {
   if (wrongCount_ == 0) return false;
@@ -223,186 +153,207 @@ bool App::delayed() {
   return true;
 }
 
-void App::onLocked(char* s, size_t n) {
-  if (looksLikeLockedCommand(s)) {
-    runCommand(trimSpaces(s));
-    return;
-  }
-  const char* t = trimSpaces(s);
-  if (!*t) {
-    banner();
-    home();
-    return;
-  }
-  (void)n;
-  if (delayed()) {
-    prompt("Passphrase: ");
-    return;
-  }
-  const size_t len = strlen(t);
-  if (len > kPassphraseMax) {
-    wrongPassphrase();
-    prompt("Passphrase: ");
-    return;
-  }
-  memcpy(scratch_.pass, t, len + 1);
-  scratch_.passLen = len;
-  job_ = Job::Unlock;
-  term_.line("Checking...");
-}
-
-void App::wrongPassphrase() {
+void App::wrongPin() {
   if (wrongCount_ < 200) wrongCount_++;
   wrongAt_ = hw_.millis();
-  refuse("Wrong passphrase.");
+  refuse("Wrong PIN or password.");
 }
 
 void App::jobUnlock() {
   bool seedSaved = false;
-  const OpenResult r = session_.unlock(scratch_.pass, scratch_.passLen, &seedSaved);
+  const bool noPin = store_.header().noPin;
+  const OpenResult r = session_.unlock(scratch_.pin, scratch_.pinLen, &seedSaved);
   clearScratch();
-  if (r == OpenResult::WrongPassphrase) {
-    wrongPassphrase();
-    prompt("Passphrase: ");
+  if (r == OpenResult::WrongPassphrase && !noPin) {
+    wrongPin();
     return;
   }
   if (r != OpenResult::Ok) {
-    refuse("It opened, but the contents are damaged.");
-    term_.line("Use 'wipe', then restore a backup.");
-    prompt("Passphrase: ");
+    led_.flashError();
+    say(Ink::Bad, "It opened, but the data is damaged.");
+    term_.line("Type 'erase', then restore a backup.");
+    showLocked();
     return;
   }
   wrongCount_ = 0;
-  buildMap(nullptr);
-  updateLed();
-  term_.ink(Ink::Good, "Unlocked. ").num(session_.vault().count).line(
-      session_.vault().count == 1 ? " entry." : " entries.");
-  if (!seedSaved) say(Ink::Bad, "Warning: flash write failed. Back up now.");
-  cmdMenu(nullptr);
+  if (!seedSaved) say(Ink::Bad, "Warning: can't save. Back up now.");
+  show(State::Main);
 }
 
-void App::cmdLock(char*) { lock(demo_ ? "Left demo mode." : "Locked."); }
+// ---- Choosing a PIN --------------------------------------------------------------------
 
-// ---- Changing the passphrase --------------------------------------------------------
-
-void App::cmdPasswd(char*) {
-  state_ = State::OldPass;
-  prompt("Current passphrase (hidden): ");
+void App::askNewPin(Goal g) {
+  goal_ = g;
+  go(State::NewPin);
+  clearScratch();
+  term_.nl().line("Use 4 or more letters or numbers.");
+  term_.line("If you forget it, there is no way to");
+  term_.line("get your passwords back.");
+  ask("New PIN or password: ");
 }
 
-void App::onOldPass(char* s, size_t n) {
-  (void)n;
-  const char* t = trimSpaces(s);
+void App::onNewPin(const char* s) {
+  const size_t n = strlen(s);
+  if (countChars(s, n) < kPinMin) {
+    refuse("Too short. Use 4 or more.");
+  } else if (isLockedWord(s)) {
+    refuse("That word is a command. Pick another.");
+  } else if (!takePin(s)) {
+    refuse("That is too long.");
+  } else {
+    state_ = State::AgainPin;
+    ask("Type it again: ");
+  }
+}
+
+void App::onAgainPin(const char* s) {
+  if (strcmp(s, scratch_.pin) != 0) {
+    wipe(scratch_.pin, sizeof scratch_.pin);
+    state_ = State::NewPin;
+    prompt_ = "New PIN or password: ";
+    refuse("They don't match. Start again.");
+    return;
+  }
+  job_ = goal_ == Goal::Create ? Job::Create : Job::Change;
+  term_.line("Saving. Keep it plugged in.");
+}
+
+void App::jobCreate() {
+  if (!session_.create(scratch_.pin, scratch_.pinLen)) {
+    led_.flashError();
+    store_.scan();
+    say(Ink::Bad, "Couldn't save to the board.");
+    home();
+    return;
+  }
+  say(Ink::Good, "All set! Pick 1 to add a password.");
+  show(State::Main);
+}
+
+// ---- Changing or removing it --------------------------------------------------------------
+
+void App::askOldPin(Goal g) {
+  goal_ = g;
+  go(State::OldPin);
+  ask("Your PIN or password now: ");
+}
+
+void App::onOldPin(const char* s) {
   if (delayed()) {
-    ready();
+    askAgain();
     return;
   }
-  const size_t len = strlen(t);
-  if (len == 0 || len > kPassphraseMax) {
-    wrongPassphrase();
-    ready();
+  if (!takePin(s)) {
+    wrongPin();
     return;
   }
-  memcpy(scratch_.pass, t, len + 1);
-  scratch_.passLen = len;
   job_ = Job::CheckOld;
   term_.line("Checking...");
 }
 
 void App::jobCheckOld() {
-  const bool ok = session_.checkPassphrase(scratch_.pass, scratch_.passLen);
+  const bool ok = session_.checkPassphrase(scratch_.pin, scratch_.pinLen);
   clearScratch();
   if (!ok) {
-    wrongPassphrase();
-    term_.line("The passphrase was not changed.");
-    ready();
+    wrongPin();
     return;
   }
   wrongCount_ = 0;
-  goal_ = Goal::Change;
-  askNewPass();
+  if (goal_ == Goal::Change) {
+    askNewPin(Goal::Change);
+    return;
+  }
+  job_ = Job::Change;  // to an empty one
+  term_.line("Saving. Keep it plugged in.");
 }
 
 void App::jobChange() {
-  if (!session_.changePassphrase(scratch_.pass, scratch_.passLen)) {
+  if (!session_.changePassphrase(scratch_.pin, scratch_.pinLen)) {
     led_.flashError();
     store_.scan();
-    lock("Flash write failed partway. Try the new\r\npassphrase first, then the old one.");
+    lock("Saving failed partway. Try the new PIN\r\nfirst, then the old one.");
     return;
   }
   clearScratch();
-  say(Ink::Good, "Passphrase changed.");
-  term_.line("Older backups still need the old one.");
-  ready();
+  say(Ink::Good, session_.hasPin() ? "New PIN saved." : "PIN removed.");
+  term_.line("Older backups are not changed.");
+  show(State::Settings);
 }
 
-// ---- Wipe and demo ---------------------------------------------------------------------
+// ---- Erasing and the demo ----------------------------------------------------------------------
 
-void App::cmdWipe(char*) {
-  state_ = State::WipeConfirm;
+void App::askErase() {
+  go(State::EraseConfirm);
   term_.nl();
-  say(Ink::Bad, "This erases the vault and settings.");
+  say(Ink::Bad, "This erases ALL passwords and settings.");
   say(Ink::Bad, "Only a backup can bring them back.");
-  prompt("Type ERASE to go ahead: ");
+  ask("Type ERASE to do it: ");
 }
 
-void App::onWipeConfirm(const char* s) {
-  if (strcmp(s, "ERASE") != 0) {
-    say(Ink::Good, "Not erased.");
-    goHome();
+void App::onErase(const char* s) {
+  if (!equalsFold(s, "erase")) {
+    say(Ink::Good, "Nothing was erased.");
+    back();
     return;
   }
   dropSecrets();
+  term_.nl();  // the one waiting to be sent was dropped too
   led_.stopLights();
   led_.lampOff();
   hw_.busyBegin(Busy::Saving);
   const bool a = store_.eraseAll();
   const bool b = prefsStore_.eraseAll();
   hw_.busyEnd();
-  prefs_ = Prefs{};
-  term_.setColor(prefs_.color);
-  led_.setStatusBrightness(prefs_.ledBrightness);
+  applyPrefs();
   wrongCount_ = 0;
-  if (a && b) say(Ink::Good, "Everything erased.");
-  else refuse("Erase failed. Run 'wipe' again.");
-  goHome();
+  if (a && b) {
+    say(Ink::Good, "Everything is erased.");
+  } else {
+    led_.flashError();
+    say(Ink::Bad, "Erasing failed. Please try again.");
+  }
+  home();
 }
 
-void App::cmdDemo(char*) {
-  static constexpr const char* kFake[][5] = {
-      {"Example Mail", "alex@example.com", "not-a-real-password-1", "mail", "Fake demo entry"},
-      {"Example Bank", "alex.demo", "Demo!Only-0000-Fake", "money", "Fake demo entry"},
-      {"Cat Video Club", "whiskers", "purr-purr-DEMO-42", "fun", ""},
-      {"Demo Wi-Fi", "", "fake wifi password", "home", "Router is imaginary"},
-      {"Fake Forum", "demo_user", "Totally.Fake.Forum.7", "fun", ""},
-      {"Library Card", "000-DEMO", "1234-not-real", "", "Overdue since 1999"},
-      {"Moon Rover", "commander", "One-Small-Demo-Step", "space", "Keys under the crater"},
-      {"Pizza Points", "alex@example.com", "extra-cheese-DEMO", "food", ""},
-      {"Robot Butler", "admin", "beep-boop-fake-99", "home", ""},
-      {"Sample Shop", "alex@example.com", "Sample-Shop-Demo-5", "shopping", ""},
-      {"Secret Lair", "villain", "sharks-with-DEMO-lasers", "home", "Feed the sharks"},
-      {"Time Machine", "doc", "88-miles-per-DEMO", "space", "Service due in 1985"},
+void App::startDemo() {
+  struct Fake {
+    const char* group;
+    const char* fields[kFieldCount];  // name, username, password, note
   };
-  if (state_ != State::Locked) {
-    refuse("Demo mode only starts while locked.");
-    home();
-    return;
-  }
-  session_.lock();
+  static constexpr Fake kFake[] = {
+      {"Email", {"Example Mail", "alex@example.com", "not-a-real-password-1", "Fake demo entry"}},
+      {"Email", {"Old Mail", "alex99@example.com", "Fake-Old-Mail-77", ""}},
+      {"Money", {"Example Bank", "alex.demo", "Demo!Only-0000-Fake", "Fake demo entry"}},
+      {"Money", {"Pizza Points", "alex@example.com", "extra-cheese-DEMO", ""}},
+      {"Money", {"Sample Shop", "alex@example.com", "Sample-Shop-Demo-5", ""}},
+      {"Home", {"Demo Wi-Fi", "", "fake wifi password", "Router is imaginary"}},
+      {"Home", {"Robot Butler", "admin", "beep-boop-fake-99", ""}},
+      {"Home", {"Secret Lair", "villain", "sharks-with-DEMO-lasers", "Feed the sharks"}},
+      {"Fun", {"Cat Video Club", "whiskers", "purr-purr-DEMO-42", ""}},
+      {"Fun", {"Fake Forum", "demo_user", "Totally.Fake.Forum.7", ""}},
+      {"Fun", {"Moon Rover", "commander", "One-Small-Demo-Step", "Keys under the crater"}},
+      {"Fun", {"Time Machine", "doc", "88-miles-per-DEMO", "Service due in 1985"}},
+  };
+  dropSecrets();  // the real vault is always closed first
   demo_ = true;
   Vault& v = session_.vault();
   v.init();
-  for (const auto& f : kFake) {
+  v.renameGroup(0, kFake[0].group);
+  for (const Fake& f : kFake) {
     Entry e = {};
-    for (size_t i = 0; i < kFieldCount; i++) setField(e, static_cast<Field>(i), f[i], strlen(f[i]));
+    for (size_t i = 0; i < kFieldCount; i++) {
+      setField(e, static_cast<Field>(i), f.fields[i], strlen(f.fields[i]));
+    }
+    int g = v.findGroup(f.group);
+    if (g < 0) g = v.addGroup(f.group);
+    e.group = static_cast<uint8_t>(g);
     v.add(e);
   }
-  buildMap(nullptr);
   updateLed();
-  say(Ink::Warn, "DEMO MODE: every entry here is fake.");
-  term_.line("Your real vault is not opened, and");
-  term_.line("nothing you do here is saved.");
-  cmdMenu(nullptr);
+  term_.nl();
+  say(Ink::Warn, "DEMO: every password here is fake.");
+  term_.line("Nothing you do here is saved.");
+  show(State::Main);
 }
 
 }  // namespace zv

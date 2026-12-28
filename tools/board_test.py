@@ -3,8 +3,8 @@
 
 Usage: python3 -I tools/board_test.py PORT [--erase]
 
-It creates, changes and finally WIPES a vault. It refuses to start if the board
-already holds one. --erase allows it to clear a storage area that holds data
+It creates, changes and finally ERASES passwords. It refuses to start if the board
+already holds any. --erase allows it to clear a storage area that holds data
 from other firmware, or one left behind by an earlier run of this script.
 Needs macOS or Linux; no packages required.
 """
@@ -17,8 +17,8 @@ import termios
 import time
 import tty
 
-PASS1 = "throwaway test passphrase one"
-PASS2 = "different throwaway passphrase two"
+PIN1 = "throwaway pin one"
+PIN2 = "2468"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -87,14 +87,22 @@ class Board:
         print(("ok    " if ok else "FAIL  ") + name + (f"  ({detail})" if detail else ""), flush=True)
         self.failures += not ok
 
-    def entropy(self) -> None:
-        for _ in range(20):
-            noise = base64.b32encode(os.urandom(25)).decode().lower()
-            if "collected" in self.line(noise, r"(Random keys: |collected.)"):
+    def menu(self) -> None:
+        """Back to the main menu from anywhere, while unlocked."""
+        for _ in range(6):
+            if "== Main menu ==" in self.line("cancel", PROMPT):
                 return
+        self.check("main menu", False)
+
+    def steps(self, *answers: str) -> str:
+        out = ""
+        for a in answers:
+            out = self.line(a, PROMPT)
+        return out
 
 
-VAULT = r"vault> $"
+# Every screen ends with a question.
+PROMPT = r"[^\n]: $"
 
 
 def timed(b: Board, s: str, until: str):
@@ -108,111 +116,127 @@ def main() -> None:
     b = Board([a for a in sys.argv[1:] if not a.startswith("--")][0])
     screen = b.open()
     b.check("banner on connect", "ZeroVault" in screen)
-    if "New device" not in screen:
+    if "Welcome!" not in screen:
         if not erase:
             sys.exit("The board is not empty. Screen says:\n" + screen +
                      "\nAdd --erase only if nothing on it matters.")
-        foreign = "not empty" in screen
-        print("      storage was: " + ("other firmware's data" if foreign else "a vault or damaged"))
-        b.line("wipe", r"go ahead: $")
-        out, t = timed(b, "ERASE", r"'restore': $")
-        b.check("wipe", "Everything erased" in out, f"{t:.1f} s")
-        b.check("CR+LF is one Enter", "Create your" not in b.read(None, timeout=0.5))
+        print("      storage was: " + ("other software's data" if "other data" in screen else "in use"))
+        if "== Main menu ==" in screen:  # no PIN
+            b.steps("6", "8")
+        else:
+            b.line("erase" if "PIN or password" in screen else "1", r"do it: $")
+        out, t = timed(b, "ERASE", PROMPT)
+        b.check("erase", "Everything is erased" in out, f"{t:.1f} s")
+        b.check("CR+LF is one Enter", b.read(None, timeout=0.5) == "")
 
-    # First run
-    b.line("", r"Random keys: $")
-    b.entropy()
-    b.read(None)
-    b.line(PASS1, r"again \(hidden\): $")
-    out, t = timed(b, PASS1, VAULT)
-    b.check("create vault", "Vault created" in out, f"{t:.1f} s with calibration")
-    status = b.line("status", VAULT)
-    print("      " + " | ".join(l for l in status.splitlines() if "Key setup" in l or "Free RAM" in l))
+    # First run without a PIN
+    out, t = timed(b, "2", PROMPT)
+    b.check("set up without a PIN", "All set" in out, f"{t:.1f} s")
+    b.close()
+    time.sleep(1)
+    screen = b.open()
+    b.check("opens without asking", "== Main menu ==" in screen)
+    b.steps("6", "1", PIN1)
+    out, t = timed(b, PIN1, PROMPT)
+    b.check("set a PIN later", "New PIN saved" in out, f"{t:.1f} s")
 
-    # Entries
+    # Vaults and passwords
+    b.menu()
+    out = b.steps("1", "n", "Test vault")
+    b.check("new vault", "== Test vault ==" in out)
     for i in range(12):
-        for s in ("add", f"Site {i}", f"user{i}@example.com", f"pw-{i}-{'x' * 40}", "tag", "note"):
-            out = b.line(s, r"(: |vault> )$")
+        out = b.steps("a", f"Site {i}", f"user{i}@example.com", "3", f"pw-{i}-{'x' * 40}")
         if i == 0:
-            b.check("add", "Saved" in out)
-    out = b.line("list", r"command: $")
-    b.check("list pages", "10 of 12" in out)
-    b.line("q", VAULT)
-    b.line("find site 3", VAULT)
-    out = b.line("reveal 1", r"hide it: $")
-    b.check("find and reveal", f"\r\npw-3-{'x' * 40}\r\n" in out)
-    b.line("", VAULT)
-    b.write(b"status\n")
-    b.check("LF only", "Entries" in b.read(VAULT))
-    b.write(b"status\r")
-    b.check("CR only", "Entries" in b.read(VAULT))
-    b.write(b"statux\x7fs\r\n")
-    b.check("backspace", "Entries" in b.read(VAULT))
+            b.check("add", "Saved." in out and f"\r\n\r\npw-0-{'x' * 40}\r\n\r\n" in out)
+        b.steps("0")
+    out = b.steps("a", "Made up", "", "1")
+    b.check("make a strong password", re.search(r"Password:\r\n\r\n\S{16}\r\n\r\n", out) is not None)
+    out = b.steps("0")
+    b.check("list has pages", "(1-8 of 13)" in out)
+    b.menu()
+    out = b.steps("2", "site 3", "1")
+    b.check("search and open", f"\r\npw-3-{'x' * 40}\r\n" in out)
+    b.menu()
+    b.write(b"3\n")
+    b.check("LF only", "Make a password" in b.read(PROMPT))
+    b.write(b"0\r")
+    b.check("CR only", "Main menu" in b.read(PROMPT))
+    b.write(b"99\x7f\x7f3\r\n")
+    b.check("backspace", "Make a password" in b.read(PROMPT))
+    b.menu()
+    b.steps("2")
+    b.check("whole lines are not repeated", "zebra" not in b.steps("zebra"))
+    b.steps("0", "2")
+    b.write(b"zeb")
+    b.check("single keys are shown", b.read(None) == "zeb")
+    b.line("", PROMPT)
+    b.menu()
 
     # Lights must not get in the way
-    b.line("lights show", VAULT)
+    b.steps("5", "14")
     out = b.read(None, quiet=6, timeout=12)
-    b.check("lights show announces modes", "~ " in out)
-    b.check("commands work while lights run", "Entries" in b.line("status", VAULT))
-    b.line("lights off", VAULT)
+    b.check("the show names its lights", "~ " in out)
+    b.check("menus work while lights run", "== Main menu ==" in b.steps("0"))
+    b.steps("5", "x", "0")
 
     # Backup
-    out, t = timed(b, "backup", r"even if you change it later\.\s+vault> $")
+    done = r"your backup\.[\s\S]*number: $"
+    b.steps("4")
+    out, t = timed(b, "1", done)
     m = re.search(r"-----BEGIN.*?-----END[^\n]*\n", out, re.S)
     b.check("backup", m is not None, f"{t:.1f} s")
     backup = m.group(0) if m else ""
-    same = all(backup in b.line("backup", r"later\.\s+vault> $") for _ in range(100))
+    same = True
+    for _ in range(100):
+        b.steps("4")
+        same = same and backup in b.line("1", done)
     b.check("100 more backups are identical", same)
 
     # Lock on disconnect
     b.close()
     time.sleep(1)
     screen = b.open()
-    b.check("locks on disconnect", "Passphrase:" in screen and "vault>" not in screen)
-    out, t = timed(b, "not the right one", r"Passphrase: $")
-    b.check("wrong passphrase", "Wrong passphrase" in out, f"{t:.1f} s")
+    b.check("locks on disconnect", "PIN or password:" in screen and "Main menu" not in screen)
+    out, t = timed(b, "not the right one", PROMPT)
+    b.check("wrong PIN", "Wrong PIN" in out, f"{t:.1f} s")
     time.sleep(1.2)
-    out, t = timed(b, PASS1, VAULT)
-    b.check("unlock", "12 entries" in out, f"{t:.1f} s")
+    out, t = timed(b, PIN1, PROMPT)
+    b.check("unlock", "== Main menu ==" in out, f"{t:.1f} s")
 
-    # Passphrase change
-    b.line("passwd", r"\(hidden\): $")
-    b.line(PASS1, r"New passphrase \(hidden\): $")
-    b.line(PASS2, r"again \(hidden\): $")
-    out, t = timed(b, PASS2, VAULT)
-    b.check("change passphrase", "Passphrase changed" in out, f"{t:.1f} s")
-    b.line("lock", r"Passphrase: $")
-    b.check("old passphrase refused", "Wrong" in b.line(PASS1, r"Passphrase: $"))
+    # Change the PIN
+    b.steps("6", "1", PIN1, PIN2)
+    out, t = timed(b, PIN2, PROMPT)
+    b.check("change the PIN", "New PIN saved" in out, f"{t:.1f} s")
+    b.menu()
+    b.steps("7")
+    b.check("old PIN refused", "Wrong PIN" in b.steps(PIN1))
     time.sleep(1.2)
-    b.check("new passphrase works", "12 entries" in b.line(PASS2, VAULT))
+    b.check("new PIN works", "== Main menu ==" in b.steps(PIN2))
 
     # Restore the older backup
-    if "Random keys" in b.line("restore", r"(Random keys: |to stop\.\s+)$"):
-        b.entropy()
-        b.read(None, timeout=1)
+    b.steps("4")
+    b.line("2", r"type 'cancel'\.\s+$")
     start = time.time()
     b.write(backup.encode())
-    out = b.read(r"\(hidden\): $")
+    out = b.read(r"of the backup: $")
     t = time.time() - start
-    b.check("paste backup", "received and complete" in out and t < 2, f"{len(backup)} bytes in {t:.1f} s")
-    b.line(PASS1, r"go ahead: $")
-    out, t = timed(b, "RESTORE", VAULT)
-    b.check("restore", "Restored 12 entries" in out, f"{t:.1f} s")
+    b.check("paste backup", "Got the whole backup" in out and t < 2, f"{len(backup)} bytes in {t:.1f} s")
+    b.check("backup opens", "It has 13 passwords" in b.steps(PIN1))
+    out, t = timed(b, "yes", PROMPT)
+    b.check("restore", "Restored 13 passwords" in out, f"{t:.1f} s")
 
     # Auto-lock
-    b.line("settings", r"done: $")
-    b.line("1", r"60: $")
-    b.line("1", r"done: $")
-    b.line("", VAULT)
+    b.steps("6", "2", "1", "0")
     start = time.time()
-    out = b.read(r"no activity", timeout=75)
-    b.check("auto-lock after 1 minute", "no activity" in out, f"{time.time() - start:.0f} s")
+    out = b.read(r"nobody typed", timeout=75)
+    b.check("locks after 1 idle minute", "nobody typed" in out, f"{time.time() - start:.0f} s")
 
     if "--keep" in sys.argv:
-        print("Left in place: a vault with passphrase:", PASS1)
+        print("Left in place: a vault with PIN:", PIN1)
     else:
-        b.line("wipe", r"go ahead: $")
-        b.check("final wipe", "Everything erased" in b.line("ERASE", r"'restore': $"))
+        b.read(None)
+        b.steps("erase")
+        b.check("final erase", "Everything is erased" in b.steps("ERASE"))
     b.close()
     sys.exit(1 if b.failures else 0)
 
