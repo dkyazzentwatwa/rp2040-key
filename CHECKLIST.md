@@ -2,11 +2,10 @@
 
 Use a throwaway PIN and fake passwords until all of this passes.
 
-**Version 2.0 has passed the tests on a computer, but nothing below has been repeated on a
-board since version 1.0.**
+Ticks are for version 2.0.
 
 `python3 -I tools/board_test.py PORT` covers the parts marked **auto**. It erases
-the board at the end.
+the board at the end. It passed on a Mac on 2026-12-27.
 
 ## Board and LED
 - [ ] After flashing, the LED is dim blue
@@ -35,8 +34,8 @@ the board at the end.
 - [ ] Arduino Serial Monitor: menus work, no double prompts
 
 ## Safety
-- [ ] **auto** Set up, vaults, add, search, open, backup, restore, change PIN
-- [ ] **auto** Locks on disconnect and when idle
+- [x] **auto** Set up, vaults, add, search, open, backup, restore, change PIN
+- [x] **auto** Locks on disconnect and when idle
 - [ ] Pull the plug during the amber blink, several times. The vault always unlocks,
       with either the old or the new contents
 - [ ] Pull the plug while changing the PIN. Either the old or the new one works

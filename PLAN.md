@@ -149,8 +149,18 @@ and clearing those corrupts the output.
 
 ## Measured on a real board
 
-**These are from version 1.0.** Version 2.0 has not been measured on a board yet.
-RP2040-Zero, revision B2, 200 MHz, over USB to a Mac.
+Version 2.0, RP2040-Zero, revision B2, 200 MHz, over USB to a Mac.
+
+| | |
+|---|---|
+| First setup without a PIN | 0.4 s |
+| Setting or changing a PIN | 1.3 to 1.4 s |
+| Unlock with 13 passwords | 1.1 s |
+| Wrong PIN | 1.0 s |
+| Backup of 13 passwords | 1,656 bytes; pastes in 0.3 s, restores in 1.3 s |
+| 101 backups in a row | all identical |
+
+The rest was measured with version 1.0 and not repeated:
 
 | | |
 |---|---|
