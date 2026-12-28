@@ -28,7 +28,7 @@ CircuitPython, copy your files off first.
 1. Hold **BOOT** and plug the board into a computer. If it is already plugged
    in, hold **BOOT**, tap **RESET**, then let go of **BOOT**.
 2. A drive called `RPI-RP2` appears.
-3. Copy `dist/zerovault.uf2` onto it. The drive disappears and the board
+3. Copy `dist/zerovault.uf2` onto it ([build it](#build-it-yourself) first). The drive disappears and the board
    restarts with a dim blue light.
 
 Android can also do step 3 with a file manager, but a computer is less fiddly.
@@ -206,12 +206,18 @@ IDE doesn't, and stops with an "undefined reference" error without them.
 `tools/board_test.py` runs an automatic test on a real board. It erases the board
 when it finishes. [CHECKLIST.md](CHECKLIST.md) covers what needs a person.
 
+## License
+
+ZeroVault is under the [MIT license](LICENSE). The parts listed below keep their own
+licenses.
+
 ## Credits
 
 - [Monocypher](https://monocypher.org) 4.0.3 by Loup Vaillant and contributors,
-  BSD-2-Clause or CC0
+  [BSD-2-Clause or CC0](firmware/zerovault/src/third_party/monocypher/LICENCE.md)
 - [EFF large wordlist](https://www.eff.org/dice), Electronic Frontier Foundation,
   Creative Commons Attribution
 - [arduino-pico](https://github.com/earlephilhower/arduino-pico) by Earle F.
   Philhower, III
-- WS2812 PIO program from Raspberry Pi's pico-examples, BSD-3-Clause
+- WS2812 PIO program from Raspberry Pi's pico-examples,
+  [BSD-3-Clause](firmware/zerovault/src/third_party/pico-examples/LICENSE.txt)

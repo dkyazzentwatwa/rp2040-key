@@ -7,7 +7,9 @@ namespace zv {
 namespace {
 
 // The program from Raspberry Pi's pico-examples (ws2812.pio, BSD-3-Clause),
-// assembled. Each bit takes 10 cycles: 2 high, 5 data, 3 low.
+// assembled. Copyright (c) 2020 Raspberry Pi (Trading) Ltd. License text:
+// ../third_party/pico-examples/LICENSE.txt
+// Each bit takes 10 cycles: 2 high, 5 data, 3 low.
 constexpr uint16_t kProgram[] = {
     0x6221,  // out x, 1        side 0 [2]
     0x1123,  // jmp !x, 3       side 1 [1]
